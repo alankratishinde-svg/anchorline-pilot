@@ -1,6 +1,6 @@
 import "server-only";
 import { createHmac, scryptSync, randomBytes, timingSafeEqual } from "node:crypto";
-import { cookies, headers } from "next/headers";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { need } from "./config";
 import { one, q } from "./db";
@@ -41,11 +41,10 @@ export async function currentUser(): Promise<User | null> {
 }
 
 /** Server-side gate for every scoped page and endpoint. */
-export async function requireRole(...roles: Role[]): Promise<User> {
+export async function requireRole(roles: Role[], path: string): Promise<User> {
   const u = await currentUser();
   if (!u) redirect("/login");
   if (!roles.includes(u.role)) redirect(home(u.role));
-  const path = (await headers()).get("x-pathname") ?? "";
   await q(`insert into access_log(user_id,path) values($1,$2)`, [u.id, path.slice(0, 200)]).catch(() => {});
   return u;
 }

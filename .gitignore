@@ -45,3 +45,4 @@ next-env.d.ts
 .secrets.local
 .env
 ACCESS.local.md
+!.env.example
