@@ -35,7 +35,10 @@ async function preflight(): Promise<Check[]> {
   } catch (e) { add("broker", false, (e as Error).message.slice(0, 120)); }
   try {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.geminiModel())}`, { headers: { "x-goog-api-key": need("GEMINI_API_KEY") }, signal: AbortSignal.timeout(6000) });
-    add("model", r.ok, `${settings.geminiModel()} http ${r.status}`);
+    const k = need("GEMINI_API_KEY");
+    const err = r.ok ? "" : String((await r.json().catch(() => ({})))?.error?.message ?? "").slice(0, 120);
+    // Shape only (prefix + length), never the key.
+    add("model", r.ok, `${settings.geminiModel()} http ${r.status}; key shape ${k.slice(0, 4)}… ${k.length} chars${err ? `; ${err}` : ""}`);
   } catch (e) { add("model", false, (e as Error).message.slice(0, 80)); }
   try {
     const c = new ImapFlow({ host: "imap.gmail.com", port: 993, secure: true, auth: { user: need("GMAIL_USER"), pass: need("GMAIL_APP_PASSWORD") }, logger: false });

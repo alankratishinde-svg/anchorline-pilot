@@ -376,6 +376,11 @@ async function researchStep(c: Ctx): Promise<string> {
     if (!call.ok && call.status !== 429 && call.status !== 403 && call.status !== 401) { retries = 1; call = await research(input); verdict = call.ok ? validateMemo(call.output, input, Number(sv.weight), finalDay) : null; }
     await q(`insert into usage(env,session_date,run_id,item,provider,model,tokens_in,tokens_out,retries,latency_ms,price_version,free_tier,est_cost_usd,ok) values($1,$2,$3,$4,'gemini',$5,$6,$7,$8,$9,$10,true,$11,$12)`,
       [c.env, etDate(c.now), c.runId, `event:${e.id}`, settings.geminiModel(), call.tokensIn, call.tokensOut, retries, call.latencyMs, process.env.GEMINI_PRICE_VERSION ?? null, estCost(call.tokensIn, call.tokensOut), call.ok]);
+    if (!call.ok && (call.status === 401 || call.status === 403)) {
+      // Configuration fault, not a judgement: pause research, consume no events.
+      await incident(c.env, "critical", "MODEL_AUTH", `model auth failed (http ${call.status}); research paused, exits unaffected`, `model-auth-${etDate(c.now)}`);
+      throw new Error(`model auth failed: http ${call.status}`);
+    }
     if (!call.ok) {
       if (call.status === 429) { await incident(c.env, "high", "MODEL_RATE_LIMIT", "model 429; research deferred", `429-${etDate(c.now)}-${c.now.getUTCHours()}`); break; }
       await q(`insert into decisions(env,event_id,run_id,policy_id,model,prompt_version,source_weight,source_version_id,action,skip_code,reason) values($1,$2,$3,$4,$5,$6,$7,$8,'skip','MODEL_FAILURE',$9) on conflict do nothing`,
