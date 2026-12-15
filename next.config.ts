@@ -1,9 +1,8 @@
 import type { NextConfig } from "next";
 
+// Cache Components off: every operational view reads live, scoped data per request.
 const nextConfig: NextConfig = {
-  /* config options here */
-  cacheComponents: true,
-  partialPrefetching: true,
+  poweredByHeader: false,
 };
 
 export default nextConfig;
