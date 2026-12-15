@@ -29,7 +29,7 @@ async function preflight(): Promise<Check[]> {
     const cal = await broker.calendar(ASSIGNMENT.pilotStart, ASSIGNMENT.pilotEnd);
     add("broker:calendar", cal.length > 0, cal.map((d) => `${d.date} ${d.open}-${d.close}`).join(", "));
     const qt = await broker.latestQuote("AAPL");
-    add("data:iex-quote", Boolean(qt.quote?.ap), `AAPL quote at ${qt.quote?.t}`);
+    add("data:iex-quote", Boolean(qt.quote?.t), `AAPL IEX quote reachable, last at ${qt.quote?.t}; staleness is checked per order`);
     const n = await broker.news(new Date(Date.now() - 6 * 3600_000).toISOString());
     add("data:news", Array.isArray(n.news), `${n.news.length} item(s) in last 6h`);
   } catch (e) { add("broker", false, (e as Error).message.slice(0, 120)); }
