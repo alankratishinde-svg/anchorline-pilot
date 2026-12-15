@@ -19,7 +19,7 @@ export function Shell({ user, path, children }: { user: User; path: string; chil
             {NAV[user.role].map(([href, label]) => (
               <Link key={href} href={href} aria-current={path === href ? "page" : undefined}>{label}</Link>
             ))}
-            <form action="/logout" method="post"><button className="btn ghost" type="submit">Sign out</button></form>
+            <form action="/logout" method="post"><button className="btn ghost" type="submit">Switch view</button></form>
           </nav>
         </div>
       </header>
