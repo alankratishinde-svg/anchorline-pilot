@@ -319,6 +319,7 @@ async function news(c: Ctx): Promise<string> {
       const pub = new Date(it.created_at);
       if (pub > maxSeen) maxSeen = pub;
       if (!it.symbols?.length || it.symbols.length > 3) continue; // multi-name roundups are not issuer-specific
+      if (!/^[A-Z]{1,5}$/.test(it.symbols[0])) continue; // US common-stock symbol shape only; saves model calls
       if (!freshness(pub, c.now, prior ? times(prior).closeAt : null).ok) continue;
       if (!/^https:\/\//.test(it.url ?? "")) continue;
       const excerpt = `${it.headline}\n${(it.summary ?? "").replace(/<[^>]+>/g, " ")}`.slice(0, 2000);
@@ -362,7 +363,7 @@ async function researchStep(c: Ctx): Promise<string> {
   const policy = await currentPolicy(c.env);
   let done = 0;
   for (const e of evs) {
-    if (left(c) < 14000) break;
+    if (left(c) < 9000) break;
     const sv = await row(`select id, weight from source_versions where source_id=$1 order by id desc limit 1`, [e.source_id]);
     const others = await q(`select st.id, st.publisher, st.published_at, st.excerpt from event_stories es join stories st on st.id=es.story_id where es.event_id=$1 and st.id<>$2 limit 2`, [e.id, e.sid]);
     const input: ResearchInput = {
@@ -376,10 +377,11 @@ async function researchStep(c: Ctx): Promise<string> {
     if (!call.ok && call.status !== 429 && call.status !== 403 && call.status !== 401) { retries = 1; call = await research(input); verdict = call.ok ? validateMemo(call.output, input, Number(sv.weight), finalDay) : null; }
     await q(`insert into usage(env,session_date,run_id,item,provider,model,tokens_in,tokens_out,retries,latency_ms,price_version,free_tier,est_cost_usd,ok) values($1,$2,$3,$4,'gemini',$5,$6,$7,$8,$9,$10,true,$11,$12)`,
       [c.env, etDate(c.now), c.runId, `event:${e.id}`, settings.geminiModel(), call.tokensIn, call.tokensOut, retries, call.latencyMs, process.env.GEMINI_PRICE_VERSION ?? null, estCost(call.tokensIn, call.tokensOut), call.ok]);
-    if (!call.ok && (call.status === 401 || call.status === 403)) {
+    if (!call.ok) console.error(`research ${e.id}: ${call.error}`);
+    if (!call.ok && (call.status === 400 || call.status === 401 || call.status === 403 || call.status === 404)) {
       // Configuration fault, not a judgement: pause research, consume no events.
-      await incident(c.env, "critical", "MODEL_AUTH", `model auth failed (http ${call.status}); research paused, exits unaffected`, `model-auth-${etDate(c.now)}`);
-      throw new Error(`model auth failed: http ${call.status}`);
+      await incident(c.env, "critical", "MODEL_AUTH", `model configuration error (http ${call.status}); research paused, exits unaffected`, `model-auth-${etDate(c.now)}`);
+      throw new Error(`model configuration error: http ${call.status}`);
     }
     if (!call.ok) {
       if (call.status === 429) { await incident(c.env, "high", "MODEL_RATE_LIMIT", "model 429; research deferred", `429-${etDate(c.now)}-${c.now.getUTCHours()}`); break; }

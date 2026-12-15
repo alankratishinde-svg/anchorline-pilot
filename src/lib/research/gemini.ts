@@ -64,9 +64,9 @@ export async function research(input: ResearchInput): Promise<ModelCall> {
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
         contents: [{ role: "user", parts: [{ text: JSON.stringify(input) }] }],
-        generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: SCHEMA, maxOutputTokens: 1024 },
+        generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: SCHEMA, maxOutputTokens: 4096, thinkingConfig: { thinkingLevel: "low" } },
       }),
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(8000),
       redirect: "error",
     });
   } catch (e) {
@@ -78,5 +78,5 @@ export async function research(input: ResearchInput): Promise<ModelCall> {
   const text = j?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text ?? "").join("") ?? "";
   let output: unknown = null;
   try { output = JSON.parse(text); } catch { /* invalid */ }
-  return { ok: output !== null, output, tokensIn: j?.usageMetadata?.promptTokenCount ?? null, tokensOut: j?.usageMetadata?.candidatesTokenCount ?? null, latencyMs, error: output === null ? "unparseable" : undefined };
+  return { ok: output !== null, output, tokensIn: j?.usageMetadata?.promptTokenCount ?? null, tokensOut: j?.usageMetadata?.candidatesTokenCount ?? null, latencyMs, error: output === null ? `unparseable (finish ${j?.candidates?.[0]?.finishReason ?? "?"}, thoughts ${j?.usageMetadata?.thoughtsTokenCount ?? 0})` : undefined };
 }

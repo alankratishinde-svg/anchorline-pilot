@@ -75,6 +75,21 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
     return Response.json({ applied: done });
   }
   if (action === "preflight") return Response.json(await preflight());
+  if (action === "probe") {
+    const out: Record<string, string> = {};
+    for (const m of ["gemini-flash-latest", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"]) {
+      const t0 = Date.now();
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, { method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": need("GEMINI_API_KEY") },
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "Reply with the JSON {\"ok\":true}" }] }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: 20 } }), signal: AbortSignal.timeout(9000) }).catch((e) => e as Error);
+      out[m] = r instanceof Response ? `http ${r.status} ${Date.now() - t0}ms ${r.ok ? "" : String((await r.json().catch(() => ({})))?.error?.message ?? "").slice(0, 90)}` : `error ${(r as Error).name}`;
+    }
+    return Response.json(out);
+  }
+  if (action === "models") {
+    const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", { headers: { "x-goog-api-key": need("GEMINI_API_KEY") } });
+    const j = await r.json();
+    return Response.json((j.models ?? []).filter((m: { supportedGenerationMethods?: string[] }) => m.supportedGenerationMethods?.includes("generateContent")).map((m: { name: string }) => m.name));
+  }
 
   if (action === "selftest") {
     // Self-addressed only. Excluded from policy and reports by subject + Message-ID.

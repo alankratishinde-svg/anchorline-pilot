@@ -46,7 +46,7 @@ export class MissingConfig extends Error {
 }
 
 export const settings = {
-  geminiModel: () => process.env.GEMINI_MODEL || "gemini-2.5-flash",
+  geminiModel: () => process.env.GEMINI_MODEL || "gemini-3.5-flash",
   geminiDailyCallCap: () => Number(process.env.GEMINI_DAILY_CALL_CAP || 200),
   alertAddress: () => process.env.ALERT_ADDRESS || process.env.GMAIL_USER || "",
   secUserAgent: () => process.env.SEC_USER_AGENT || "",
