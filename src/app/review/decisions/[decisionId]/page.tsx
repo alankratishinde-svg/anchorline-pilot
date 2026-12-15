@@ -4,7 +4,7 @@ import { requireRole } from "@/lib/auth";
 import { q, one } from "@/lib/db";
 import { appEnv } from "@/lib/config";
 import { Shell } from "@/components/Shell";
-import { usd, both } from "@/lib/format";
+import { usd, both, stopText } from "@/lib/format";
 
 const WHY: Record<string, string> = {
   INVALID_OUTPUT: "The model's memo failed the schema check.",
@@ -46,7 +46,7 @@ export default async function DecisionReview({ params }: PageProps<"/review/deci
       <div className="grid cols-2" style={{ marginTop: 18 }}>
         <section>
           <h2>Why action stopped</h2>
-          <p className="memo">{d.action === "skip" ? (WHY[d.skip_code] ?? d.skip_code) : "Research approved; the risk contract refused."}</p>
+          <p className="memo">{d.action === "skip" ? (WHY[d.skip_code] ?? stopText(d.skip_code)) : refusals.length ? `Research approved; risk check refused: ${stopText(refusals[refusals.length - 1].refusal)}.` : "Research approved; not entered before the 3-hour window closed."}</p>
           <p>{d.reason}</p>
           {Array.isArray(memo.evidence) && (memo.evidence as { quote: string }[]).map((e, i) => <p key={i} className="quote">“{e.quote}”</p>)}
           {d.score !== null && <p className="small muted">Score {Number(d.score).toFixed(2)} (threshold 0.65) · source weight {Number(d.source_weight ?? 0).toFixed(2)} · {d.model} · {d.prompt_version}</p>}

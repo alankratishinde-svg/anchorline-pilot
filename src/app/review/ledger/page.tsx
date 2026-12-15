@@ -3,8 +3,14 @@ import { requireRole } from "@/lib/auth";
 import { q } from "@/lib/db";
 import { appEnv } from "@/lib/config";
 import { Shell } from "@/components/Shell";
-import { usd, signedUsd, shares, et, ist } from "@/lib/format";
+import { usd, signedUsd, shares, et, ist, stopText } from "@/lib/format";
 import { RowLink } from "@/components/RowLink";
+
+/** A research-approved candidate that never reached the broker: say why, honestly. */
+function eligibleText(createdAt: Date) {
+  const ageH = (Date.now() - new Date(createdAt).getTime()) / 3.6e6;
+  return ageH > 3 ? "Passed research; expired before an entry window (3 h limit)" : "Passed research; waiting for the entry window (open + 5 min)";
+}
 
 export default async function Ledger({ searchParams }: PageProps<"/review/ledger">) {
   const user = await requireRole(["reviewer"], "/review/ledger");
@@ -25,7 +31,7 @@ export default async function Ledger({ searchParams }: PageProps<"/review/ledger
     where cy.env=$1 and cy.state<>'void' and ($2='' or cy.symbol=$2) and ($3='' or cy.state=$3) and ($4='' or cy.first_fill_session::text=$4)
     order by cy.created_at desc limit 200`, [env, ticker, status, session]) : [];
   const skipped = tab === "skipped" ? await q(`
-    select d.id, d.action, d.skip_code, d.reason, d.score, d.created_at, e.ticker, st.publisher, st.title,
+    select d.id, d.action, d.skip_code, d.reason, d.score, d.created_at, e.ticker, st.publisher, st.title, st.url,
       (select refusal from risk_checks rc where rc.decision_id=d.id and rc.refusal is not null order by id desc limit 1) refusal
     from decisions d join events e on e.id=d.event_id join stories st on st.id=e.primary_story_id
     where d.env=$1 and not exists (select 1 from cycles cy where cy.decision_id=d.id and cy.state<>'void')
@@ -37,6 +43,7 @@ export default async function Ledger({ searchParams }: PageProps<"/review/ledger
 
   return (
     <Shell user={user} path="/review/ledger">
+      <div className="eyebrow">Karthik · every decision, traded or not</div>
       <h1>Decision ledger</h1>
       <nav className="tabs" aria-label="Ledger">
         {(["trades", "skipped", "orders"] as const).map((t) => <Link key={t} href={`?tab=${t}`} aria-current={tab === t ? "page" : undefined}>{t === "trades" ? "Trades" : t === "skipped" ? "Skipped" : "Open orders"}</Link>)}
@@ -68,14 +75,14 @@ export default async function Ledger({ searchParams }: PageProps<"/review/ledger
 
       {tab === "skipped" && (skipped.length === 0 ? <p className="muted">No candidates evaluated yet.</p> :
         <table className="records">
-          <thead><tr><th>Ticker</th><th>Stopped at</th><th className="n">Score</th><th>When</th><th>Story</th></tr></thead>
+          <thead><tr><th>Ticker</th><th>Why no trade</th><th className="n">Score</th><th>When</th><th>Story</th></tr></thead>
           <tbody>{skipped.map((s) => (
             <RowLink key={s.id} href={`/review/decisions/${s.id}`}>
               <td data-label="Ticker"><Link href={`/review/decisions/${s.id}`}>{s.ticker}</Link></td>
-              <td data-label="Stopped at">{s.action === "skip" ? s.skip_code : s.refusal ? String(s.refusal).split(":")[0] : "eligible, not entered"}</td>
+              <td data-label="Why no trade"><strong>{s.action === "skip" ? stopText(s.skip_code) : s.refusal ? stopText(s.refusal) : eligibleText(s.created_at)}</strong>{s.action === "skip" && s.skip_code !== "MODEL_FAILURE" && <div className="small muted">{String(s.reason).slice(0, 120)}{String(s.reason).length > 120 ? "…" : ""}</div>}</td>
               <td data-label="Score" className="n">{s.score === null ? "—" : Number(s.score).toFixed(2)}</td>
               <td data-label="When">{et(s.created_at)}</td>
-              <td data-label="Story" className="small">{s.publisher}: {String(s.title).slice(0, 110)}</td>
+              <td data-label="Story" className="small"><a href={s.url} target="_blank" rel="noopener noreferrer">{String(s.title).slice(0, 110)}</a> <span className="muted">· {s.publisher}</span></td>
             </RowLink>))}</tbody>
         </table>)}
 

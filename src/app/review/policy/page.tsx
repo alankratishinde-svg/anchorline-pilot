@@ -11,6 +11,7 @@ export default async function Policy() {
   const msgs = await q(`select id, received_at, detected_at, auth_verdict, classification, reason from messages where env=$1 and classification<>'self_test' order by received_at desc limit 100`, [env]);
   return (
     <Shell user={user} path="/review/policy">
+      <div className="eyebrow">Karthik · emailed changes to the pilot's conditions</div>
       <h1>Policy history</h1>
       <p className="lede">Only verified mail from the authorized address can change conditions, and only within the assignment ceiling (≤10% per stock, ≤3 sessions, cash positive). Raw private mail is not shown.</p>
       <section className="block">

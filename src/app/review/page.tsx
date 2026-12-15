@@ -51,7 +51,7 @@ export default async function Status() {
 
       <section className="block">
         <h2>Did it run?</h2>
-        <table className="records" style={{ marginTop: 8 }}>
+        <table className="health" style={{ marginTop: 8 }}>
           <thead><tr><th>Component</th><th>Status</th><th>Detail</th></tr></thead>
           <tbody>{feeds.map(([k, v]) => <tr key={k}><td data-label="Component">{k}</td><td data-label="Status"><span className={`status ${v.ok ? "ok" : "bad"}`}>{v.ok ? "Healthy" : "Attention"}</span></td><td data-label="Detail" className="small">{v.text}</td></tr>)}</tbody>
         </table>
@@ -62,7 +62,7 @@ export default async function Status() {
             const r = runsBySession.find((x) => x.d === d);
             const rep = reports.find((x) => x.d === d && x.type === "preopen");
             const past = new Date(`${d}T21:00:00Z`) < new Date();
-            return <tr key={d}><td data-label="Session">{d}</td><td data-label="Runs">{r ? `${r.n} ticks from ${et(r.first)}` : past ? "Missed: system not yet deployed" : "Upcoming"}</td><td data-label="Report">{rep ? `${rep.status}${rep.late ? " (late)" : ""}` : past ? "Not sent" : "Due open − 30 min"}</td></tr>;
+            return <tr key={d}><td data-label="Session">{d}</td><td data-label="Runs">{r ? `${r.n} ticks from ${et(r.first)}` : past ? "Missed: the system went live on 15 Dec at 18:10 IST. Nothing was back-filled." : "Upcoming"}</td><td data-label="Report">{rep ? `${rep.status}${rep.late ? " (late)" : ""}` : past ? "Not sent" : "Due open − 30 min"}</td></tr>;
           })}</tbody>
         </table>
       </section>

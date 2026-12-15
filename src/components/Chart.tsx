@@ -22,8 +22,8 @@ export function Chart({ points, baseline, label }: { points: Pt[]; baseline: num
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${label}. Last observation ${usd(lastPt.value)} at ${et(lastPt.at)}. Starting value ${usd(baseline)}.`}>
         <line className="axis" x1={P} x2={W - P / 2} y1={H - P / 2} y2={H - P / 2} />
         <line className="base" x1={P} x2={W - P / 2} y1={y(baseline)} y2={y(baseline)} />
-        <text x={4} y={y(baseline) + 4} fontSize="11" fill="currentColor">{usd(baseline).replace(".00", "")}</text>
-        <text x={4} y={y(lastPt.value) + 4} fontSize="11" fill="currentColor">{usd(lastPt.value).replace(/\.\d\d$/, "")}</text>
+        <text x={4} y={y(baseline) - 6} fontSize="11" fill="currentColor">Start {usd(baseline).replace(".00", "")}</text>
+        {Math.abs(y(lastPt.value) - y(baseline)) > 16 && <text x={4} y={y(lastPt.value) + 4} fontSize="11" fill="currentColor">{usd(lastPt.value).replace(/\.\d\d$/, "")}</text>}
         {segs.map((s, i) => s.length > 1
           ? <polyline key={i} className="line" points={s.map((p) => `${x(p.at.getTime())},${y(p.value)}`).join(" ")} />
           : <circle key={i} className="pt" cx={x(s[0].at.getTime())} cy={y(s[0].value)} r={3.5} />)}

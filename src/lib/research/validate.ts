@@ -6,20 +6,20 @@ import { score, THRESHOLD } from "../learning";
 export const Memo = z.object({
   eventId: z.string(),
   ticker: z.string(),
-  eventType: z.string().max(60),
-  change: z.string().max(300),
+  eventType: z.string().max(120),
+  change: z.string().max(500),
   priorValue: z.string().max(60).nullable(),
   newValue: z.string().max(60).nullable(),
   evidence: z.array(z.object({ sourceId: z.string(), quote: z.string().min(8).max(400) })).min(1).max(3),
-  companyImpact: z.string().max(400),
+  companyImpact: z.string().max(600),
   horizonSessions: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   direction: z.enum(["positive", "negative", "unclear"]),
   materiality: z.union([z.literal(0), z.literal(1), z.literal(2)]),
   directness: z.union([z.literal(0), z.literal(1), z.literal(2)]),
   timing: z.union([z.literal(0), z.literal(1), z.literal(2)]),
-  counterRisk: z.string().max(300),
+  counterRisk: z.string().max(400),
   action: z.enum(["consider", "skip"]),
-  reason: z.string().max(500),
+  reason: z.string().max(600),
 }).strict();
 export type Memo = z.infer<typeof Memo>;
 

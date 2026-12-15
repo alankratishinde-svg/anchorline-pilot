@@ -115,3 +115,19 @@ footer.foot { border-top: 1px solid var(--rule); padding: 18px 0 40px; font-size
   details { display: block; } details > * { display: block !important; }
   body { font-size: 12px; }
 }
+
+/* Review fixes: quiet "Switch view", scrollable nav on phones, compact health list. */
+.switch { margin-left: auto; }
+.linkbtn { background: none; border: 0; padding: 0 12px; min-height: 44px; font: inherit; color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.linkbtn:hover { color: var(--ink); }
+main > .eyebrow:first-child, main > .banner + .eyebrow { margin-top: 8px; }
+main h1 { margin-bottom: 8px; }
+@media (max-width: 640px) {
+  header.top .wrap { flex-direction: column; align-items: stretch; gap: 0; }
+  nav.views { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  nav.views a, .linkbtn { white-space: nowrap; flex: 0 0 auto; }
+  table.health thead { display: none; }
+  table.health tr { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; border-bottom: 1px solid var(--rule); padding: 8px 0; }
+  table.health td { border: 0; padding: 0; }
+  table.health td:last-child { grid-column: 1 / -1; color: var(--ink-3); font-size: 13px; }
+}
