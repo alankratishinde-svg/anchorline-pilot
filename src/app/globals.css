@@ -1,4 +1,4 @@
-/* Unbranded grayscale wireframe. Palette is the owner's choice: only the
+/* Grayscale palette, confirmed final by the owner (15 Dec 2026). Only the
    semantic variables below change when colours are supplied. */
 :root {
   --ink: #141414;
