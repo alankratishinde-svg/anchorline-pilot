@@ -41,3 +41,20 @@ export function freshness(publishedAt: Date, now: Date, priorCloseAt: Date | nul
   if (priorCloseAt && publishedAt >= priorCloseAt) return { ok: true };
   return { ok: false, why: "STALE" };
 }
+
+const FUND = /\b(ETF|ETN|Fund|Trust|iShares|ProShares|Direxion|SPDR|Invesco|Index|Notes?|Warrants?|Units?|Preferred|Depositary)\b/i;
+const GENERIC = new Set(["the", "inc", "corp", "corporation", "company", "co", "group", "holdings", "ltd", "plc", "class", "common", "stock", "shares", "new", "american", "first", "united", "global", "international", "national"]);
+
+/**
+ * The broker's listing must be the issuer the story is about: a distinctive word of the
+ * listed company's name must appear in the story. Funds and non-common securities are refused.
+ */
+export function issuerMatches(assetName: string, storyText: string): { ok: boolean; why: string } {
+  if (FUND.test(assetName)) return { ok: false, why: `listing is not a common stock (${assetName.slice(0, 60)})` };
+  const words = assetName.replace(/[^A-Za-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length >= 3 && !GENERIC.has(w.toLowerCase()));
+  if (!words.length) return { ok: false, why: "listing name has no distinctive word" };
+  const text = storyText.toLowerCase();
+  return words.slice(0, 2).some((w) => new RegExp(`\\b${w.toLowerCase()}\\b`).test(text))
+    ? { ok: true, why: "issuer name found in story" }
+    : { ok: false, why: `story does not name ${words[0]} (listing: ${assetName.slice(0, 60)})` };
+}

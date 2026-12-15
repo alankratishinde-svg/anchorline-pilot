@@ -57,3 +57,10 @@ describe("research validation (Critical)", () => {
     expect(freshness(new Date("2026-12-10T14:00:00Z"), now, null).ok).toBe(false);
   });
 });
+
+import { issuerMatches } from "@/lib/research/dedupe";
+describe("issuer/listing match (Critical)", () => {
+  it("UK Smiths Group news vs US SMIN ETF refused", () => expect(issuerMatches("iShares MSCI India Small-Cap ETF", "Smiths Group divests John Crane asbestos liabilities").ok).toBe(false));
+  it("HighPeak news vs HighPeak listing accepted", () => expect(issuerMatches("HighPeak Energy, Inc. Common Stock", "HighPeak Energy enters $200 million partnership").ok).toBe(true));
+  it("name absent refused", () => expect(issuerMatches("Smith Micro Software, Inc.", "Smiths Group divests liabilities").ok).toBe(false));
+});

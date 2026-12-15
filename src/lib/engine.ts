@@ -12,7 +12,7 @@ import { type Session, times, currentSession, nextSession, exitDeadline, inEntry
 import { DEFAULT_RULES, sizeEntry, realized, type Rules } from "./risk";
 import { parseInstruction, applyChanges, entryBlockedBy } from "./policy";
 import { verifySender } from "./mailauth";
-import { canonicalUrl, sha, sameEvent, freshness } from "./research/dedupe";
+import { canonicalUrl, sha, sameEvent, freshness, issuerMatches } from "./research/dedupe";
 import { validateMemo, type ResearchInput } from "./research/validate";
 import { research, SYSTEM_PROMPT } from "./research/gemini";
 import { updatedWeight, reward } from "./learning";
@@ -421,7 +421,7 @@ async function entries(c: Ctx): Promise<string> {
   const blocking = await row(`select count(*)::int n from incidents where env=$1 and closed_at is null and kind in ('UNKNOWN_ORDER','UNEXPLAINED_POSITION','ACCOUNT_MISMATCH','ORDER_UNKNOWN','NONPOSITIVE_CASH')`, [c.env]);
   if (blocking.n) return `blocked: ${blocking.n} open incident(s)`;
 
-  const cands = await q(`select d.id, d.score, d.reason, e.ticker, e.id event_id from decisions d join events e on e.id=d.event_id
+  const cands = await q(`select d.id, d.score, d.reason, e.ticker, e.id event_id, st.title, st.excerpt from decisions d join events e on e.id=d.event_id join stories st on st.id=e.primary_story_id
     where d.env=$1 and d.action='consider' and d.created_at > $2
       and not exists (select 1 from cycles cy where cy.decision_id=d.id)
       and not exists (select 1 from risk_checks rc where rc.decision_id=d.id and rc.refusal is not null and rc.created_at > now() - interval '10 minutes')
@@ -436,6 +436,8 @@ async function entries(c: Ctx): Promise<string> {
     let asset;
     try { asset = await broker.asset(d.ticker); } catch { await refuse("ASSET_UNKNOWN"); continue; }
     if (!asset.tradable || asset.status !== "active" || asset.class !== "us_equity" || /[.\-/]/.test(asset.symbol)) { await refuse("NOT_TRADABLE_COMMON_STOCK"); continue; }
+    const im = issuerMatches(asset.name, `${d.title}\n${d.excerpt}`);
+    if (!im.ok) { await refuse(`TICKER_CONFLICT: ${im.why}`); continue; }
     const [acct, opens, quote, positions] = await Promise.all([broker.account(), broker.openOrders(), broker.latestQuote(d.ticker), broker.positions()]);
     const pos = positions.find((p) => p.symbol === d.ticker);
     const sameBuys = opens.filter((o) => o.symbol === d.ticker && o.side === "buy");
