@@ -27,7 +27,7 @@ export const ago = (d: Date | string | null | undefined) => {
 
 /** Plain-language reason for where a candidate stopped. */
 export const STOP_TEXT: Record<string, string> = {
-  INVALID_OUTPUT: "Model answer failed the format check",
+  INVALID_OUTPUT: "Analysis incomplete · Response format invalid",
   FABRICATED_EVIDENCE: "Quote not found in the source",
   FABRICATED_NUMBER: "Figure not found in the quoted evidence",
   TICKER_CONFLICT: "Listed company is not the one in the story",
@@ -36,7 +36,7 @@ export const STOP_TEXT: Record<string, string> = {
   WEAK_SIGNAL: "Materiality, directness or timing scored zero",
   BELOW_THRESHOLD: "Score below the 0.65 entry bar",
   NO_TIME: "Not enough pilot sessions left",
-  MODEL_FAILURE: "Model call failed (setup error at the time)",
+  MODEL_FAILURE: "Analysis incomplete · Model setup error (unscored)",
   ACTIVE_CYCLE: "Already holding this stock",
   CONCENTRATION: "Would breach the per-stock limit",
   CASH_RESERVE: "Would breach the cash reserve",

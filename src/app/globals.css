@@ -204,3 +204,14 @@ body { background: #c9ccd0; } /* solid fallback behind the photo */
   .login-page { align-items: flex-end; padding: 38vh 12px 12px; }
   .login-panel { padding: 20px 18px 16px; width: 100%; }
 }
+@media (max-width: 760px) {
+  .mast { min-height: 64px; padding: 8px 10px 8px; }
+  .mast-in { flex-wrap: nowrap; }
+  .plate { min-height: 44px; }
+  .brand b { font-size: 16px; }
+  .brand small { display: none; }
+  .meta { gap: 6px; padding: 4px 8px; font-size: 12px; }
+}
+
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.h3 { font: 600 16px/1.4 var(--font-body); letter-spacing: 0; }

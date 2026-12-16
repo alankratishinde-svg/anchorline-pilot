@@ -79,7 +79,7 @@ export default async function TradeReview({ params, searchParams }: PageProps<"/
 
         <aside>
           <div className="panel">
-            <h3>Risk approval{v.risk ? ` · policy v${v.risk.policyVersion}` : ""}</h3>
+            <h2 className="h3">Risk approval{v.risk ? ` · policy v${v.risk.policyVersion}` : ""}</h2>
             {v.risk ? <>
               <div className="kv-row"><span>Approved</span><span>{v.risk.approvedQty} sh × {usd(v.risk.limit)} limit = {usd(v.risk.approvedUsd)}</span></div>
               <div className="kv-row"><span>Binding rule</span><span>{a.binding ?? "Not recorded"}</span></div>
@@ -100,7 +100,7 @@ export default async function TradeReview({ params, searchParams }: PageProps<"/
 
           {v.execution && (
             <div className="panel" aria-labelledby="exe">
-              <h3 id="exe">Approved / filled / remaining</h3>
+              <h2 className="h3" id="exe">Approved / filled / remaining</h2>
               <div className="kv-row"><span>Approved</span><span>{v.risk?.approvedQty ?? "—"} sh</span></div>
               <div className="kv-row"><span>Filled</span><span>{shares(v.execution.summary.filled)} sh{v.execution.summary.avg ? ` @ ${usd(v.execution.summary.avg)} avg` : ""}</span></div>
               <div className="kv-row"><span>Pending at broker</span><span>{shares(v.execution.summary.pending)} sh</span></div>

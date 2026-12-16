@@ -28,6 +28,8 @@ export default async function Overview() {
     one(`select count(*)::int calls, count(*) filter (where not ok)::int failed from usage where env=$1 and session_date=$2`, [env, etDate(new Date())]),
     one(`select count(*)::int n, coalesce(sum(realized_pnl),0)::text pnl from cycles where env=$1 and state='closed'`, [env]),
   ]);
+  // Entry/exit markers from confirmed fills only (first fill per order).
+  const marks2 = await q(`select distinct on (order_id) order_id, symbol, side, transacted_at from fills where env=$1 order by order_id, transacted_at`, [env]);
   const p = snap ? position(snap, ASSIGNMENT.startingEquity, commit!.t) : null;
   const rules = { cap: 0.1, maxHoldSessions: 3, cashReserveUsd: 0, ...(policy?.rules ?? {}) };
   const marks = new Map((snap?.positions ?? []).map((x) => [x.symbol, x]));
@@ -43,17 +45,18 @@ export default async function Overview() {
       {warn && <div className="warnline" role="alert"><span><strong>{sys.overall.label}.</strong> {sys.entry}.</span><Link href="/review/system">View system status</Link></div>}
       <div className="col-main">
         <div>
+          <h1 className="sr-only">Investment desk overview</h1>
           <div className="eyebrow">Portfolio equity · Alpaca paper account</div>
           {p ? <>
             <div className="lede-figure">{usd(p.equity)}</div>
             <p className="num"><span className={`flag ${Number(p.change) > 0 ? "" : Number(p.change) < 0 ? "down" : "flat"}`}>{signedUsd(p.change)} ({Number(p.changePct) > 0 ? "+" : ""}{p.changePct}%)</span> vs $100,000 start · <span className="source">broker snapshot {both(p.asOf)}</span></p>
           </> : <p className="lede">No confirmed broker snapshot yet.</p>}
           {latest && <p className="small" style={{ marginBottom: 6 }}>Latest position: <strong>{latest.symbol}</strong> · {latest.state} · <Link href={`/review/trades/${latest.id}`}>Review trade →</Link></p>}
-          <Chart points={series.map((s) => ({ at: new Date(s.observed_at), value: Number(s.equity) }))} baseline={ASSIGNMENT.startingEquity} label="Portfolio equity" />
+          <Chart points={series.map((s) => ({ at: new Date(s.observed_at), value: Number(s.equity) }))} baseline={ASSIGNMENT.startingEquity} label="Portfolio equity" markers={marks2.map((m) => ({ at: new Date(m.transacted_at), label: m.symbol, kind: m.side === "buy" ? "buy" as const : "sell" as const }))} />
         </div>
         <aside>
           <div className="panel">
-            <h3>Cash and holdings</h3>
+            <h2 className="h3">Cash and holdings</h2>
             {p ? <>
               <div className="allocbar" role="img" aria-label={`Invested ${p.investedPct}%, cash ${(100 - Number(p.investedPct)).toFixed(1)}%`}><span style={{ width: `${p.investedPct}%` }} /><span style={{ flex: 1 }} /></div>
               <div className="small muted">Solid: invested {p.investedPct}% · Hatched: cash</div>
@@ -66,7 +69,7 @@ export default async function Overview() {
             </> : <p className="muted">Not recorded yet.</p>}
           </div>
           <div className="panel">
-            <h3>Progress</h3>
+            <h2 className="h3">Progress</h2>
             <div className="kv-row"><span>Completed trades</span><span>{closed!.n} / 20</span></div>
             <div className="kv-row"><span>Realized result</span><span>{signedUsd(closed!.pnl)}</span></div>
             <div className="kv-row"><span>Open positions</span><span>{cycles.filter((c) => c.state !== "pending").length}</span></div>
@@ -86,7 +89,7 @@ export default async function Overview() {
           </> : <p className="muted">No position has been opened yet. Every decision, including skips, is in <Link href="/review/ledger?tab=skipped">Decisions</Link>.</p>}
         </section>
         <aside className="panel">
-          <h3>Next obligations</h3>
+          <h2 className="h3">Next obligations</h2>
           <div className="kv-row"><span>Next exit</span><span>{nextExit ? <Link href={`/review/trades/${nextExit.id}`}>{nextExit.symbol} by {et(nextExit.deadline_at)}</Link> : "None"}</span></div>
           <div className="kv-row"><span>Active policy</span><span><Link href="/review/policy">v{policy?.version ?? 1}</Link> · {(rules.cap * 100).toFixed(0)}% cap · {rules.maxHoldSessions} sessions</span></div>
           <div className="kv-row"><span>Next report</span><span>{nextReport ? (nextReport.report ? `${nextReport.date}: ${nextReport.report.status}` : `${nextReport.date}: due 30 min before open`) : "Pilot ended"}</span></div>
@@ -130,7 +133,7 @@ export default async function Overview() {
           <p style={{ marginTop: 10 }}><Link href="/review/intelligence">Open the news-to-trade view</Link></p>
         </section>
         <aside className="panel">
-          <h3>Sessions and cost</h3>
+          <h2 className="h3">Sessions and cost</h2>
           {sessions.map((s) => <div key={s.date} className="kv-row"><span>{s.date}</span><span>{s.state}{s.report ? ` · report ${s.report.status}` : ""}</span></div>)}
           <div className="kv-row"><span>Model calls today</span><span>{cost!.calls} ({cost!.failed} failed)</span></div>
           <p className="small"><Link href="/review/cost">Daily cost</Link> · <Link href="/review/system">System status</Link></p>

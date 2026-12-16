@@ -1,7 +1,8 @@
 import { requireRole } from "@/lib/auth";
 import { appEnv, ASSIGNMENT } from "@/lib/config";
 import { one } from "@/lib/db";
-import { series, activityLine } from "@/lib/portfolio";
+import { series } from "@/lib/portfolio";
+import { PrintButton } from "@/components/PrintButton";
 import { Shell } from "@/components/Shell";
 import { Chart } from "@/components/Chart";
 import { usd, signedUsd, pct, both } from "@/lib/format";
@@ -17,23 +18,29 @@ export default async function Family() {
   const s = await series(env);
   const last = s[s.length - 1];
   const startShare = ASSIGNMENT.startingEquity * share;
-  const activity = await activityLine(env);
+  // Full precision until display; only family-scoped values leave the server.
+  const value = last ? last.equity * share : 0;
+  const changeUsd = value - startShare;
+  const changePct = startShare ? (changeUsd / startShare) * 100 : 0;
   return (
     <Shell user={user} path="/family">
       <div className="eyebrow">Family {String(user.familyId).padStart(2, "0")} · point of contact</div>
       <h1>Your family's share</h1>
-      <p className="lede" role="status">{activity}</p>
+      {!confirmed && <div className="banner" role="note"><strong>Illustration: allocation awaiting confirmation.</strong> These figures use an equal 1/14 share of the pilot portfolio. They are not your family's confirmed allocation.</div>}
       {!last ? <p className="lede">Monitoring started · No confirmed value yet.</p> : <>
-        <div className="grid cols-3" style={{ marginTop: 10 }}>
-          <div className="stat"><div className="k">Current value{confirmed ? "" : " (illustrative 1/14)"}</div><div className="v">{usd(last.equity * share)}</div><div className="s">As of {both(last.at)}</div></div>
-          <div className="stat"><div className="k">Starting share</div><div className="v">{usd(startShare)}</div><div className="s">{confirmed ? `${(share * 100).toFixed(4)}% of the pilot portfolio` : "1/14 illustration"}</div></div>
-          <div className="stat"><div className="k">Change</div><div className="v">{signedUsd(last.equity * share - startShare)}</div><div className="s">{pct(((last.equity - ASSIGNMENT.startingEquity) / ASSIGNMENT.startingEquity) * 100)}</div></div>
+        <div className="stat" style={{ marginTop: 14 }}>
+          <div className="k">Current value of your share{confirmed ? "" : " (illustrative)"}</div>
+          <div className="lede-figure">{usd(value)}</div>
+          <div className="s num"><span className={`flag ${changeUsd > 0 ? "" : changeUsd < 0 ? "down" : "flat"}`}>{signedUsd(changeUsd)} ({pct(changePct)})</span> since the start · as of {both(last.at)}</div>
         </div>
-        {!confirmed && <div className="banner" role="note" style={{ marginTop: 18 }}><strong>Allocation awaiting confirmation.</strong> These figures use an illustrative equal 1/14 share, not your family's confirmed allocation.</div>}
+        <div className="kv-row" style={{ marginTop: 14 }}><span>Starting share</span><span>{usd(startShare)}</span></div>
+        <div className="kv-row"><span>Share of the pilot portfolio</span><span>{confirmed ? `${(share * 100).toFixed(4)}%` : "1/14 (illustration)"}</span></div>
         <section className="block">
           <h2>Trend</h2>
           <Chart points={s.map((p) => ({ at: p.at, value: p.equity * share }))} baseline={startShare} label="Your family's share in USD" />
-          <p className="small muted">How this is calculated: your share × the pilot portfolio's value at each broker check. The pilot uses pretend money at real US prices; nothing here is investment advice.</p>
+          <h3 style={{ marginTop: 16 }}>How this is calculated</h3>
+          <p className="small">Your share × the pilot portfolio's broker value at each check, kept at full precision and rounded once to cents for display, so a cent may differ from multiplying the rounded figures yourself. The pilot uses pretend money at real US prices; nothing here is investment advice.</p>
+          <p className="no-print"><PrintButton label="Print or save as PDF" /></p>
         </section>
       </>}
     </Shell>

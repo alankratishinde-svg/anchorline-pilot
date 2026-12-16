@@ -1,8 +1,8 @@
 import { requireRole } from "@/lib/auth";
-import { q } from "@/lib/db";
-import { appEnv } from "@/lib/config";
+import { q, one } from "@/lib/db";
+import { appEnv, settings } from "@/lib/config";
 import { Shell } from "@/components/Shell";
-import { usd } from "@/lib/format";
+import { usd, both } from "@/lib/format";
 
 export default async function Cost() {
   const user = await requireRole(["reviewer"], "/review/cost");
@@ -18,8 +18,11 @@ export default async function Cost() {
     select coalesce(u.d, r.d)::text d, coalesce(u.calls,0) calls, coalesce(u.ok,0) ok, coalesce(u.failed,0) failed, coalesce(u.tin,0) tin, coalesce(u.tout,0) tout,
            u.est, coalesce(u.priced,0) priced, coalesce(c.closed,0) closed, coalesce(r.ticks,0) ticks
     from u full join r on r.d=u.d left join c on c.d=coalesce(u.d, r.d) where coalesce(u.d, r.d) is not null order by 1 desc`, [env]);
-  const models = await q(`select session_date::text d, model, count(*)::int calls, count(*) filter (where not ok)::int failed, round(avg(latency_ms))::int lat
+  const models = await q(`select session_date::text d, model, count(*)::int calls, count(*) filter (where ok)::int ok, count(*) filter (where not ok)::int failed, round(avg(latency_ms))::int lat
     from usage where env=$1 group by 1,2 order by 1 desc, 2`, [env]);
+  const cap = await one(`select count(*)::int used, min(at) oldest from usage where env=$1 and provider='gemini' and at > now() - interval '24 hours'`, [env]);
+  const queued = await one(`select count(*)::int n from events where env=$1 and status='new'`, [env]);
+  const limit = settings.geminiDailyCallCap();
 
   return (
     <Shell user={user} path="/review/cost">
@@ -44,8 +47,19 @@ export default async function Cost() {
 
       <section className="block">
         <h2>Model calls by model</h2>
-        <table className="records"><thead><tr><th>Session</th><th>Model</th><th className="n">Calls</th><th className="n">Failed</th><th className="n">Avg time</th></tr></thead>
-          <tbody>{models.map((m, i) => <tr key={i}><td data-label="Session">{m.d}</td><td data-label="Model">{m.model}{m.failed === m.calls ? " (retired for new keys; replaced)" : ""}</td><td data-label="Calls" className="n">{m.calls}</td><td data-label="Failed" className="n">{m.failed}</td><td data-label="Avg time" className="n">{(m.lat / 1000).toFixed(1)} s</td></tr>)}</tbody></table>
+        <table className="records"><thead><tr><th>Session</th><th>Model</th><th className="n">Succeeded</th><th className="n">Success rate</th><th className="n">Avg time</th></tr></thead>
+          <tbody>{models.map((m, i) => <tr key={i}><td data-label="Session">{m.d}</td><td data-label="Model">{m.model}{m.ok === 0 ? " (retired for new keys; replaced)" : ""}</td><td data-label="Succeeded" className="n">{m.ok} of {m.calls}</td><td data-label="Rate" className="n">{((m.ok / m.calls) * 100).toFixed(1)}%</td><td data-label="Avg time" className="n">{(m.lat / 1000).toFixed(1)} s</td></tr>)}</tbody></table>
+        <p className="small muted">Historical setup failures (an invalid key and a retired model on 15 Dec) are shown per model, so they don't mix with the current model's success rate.</p>
+      </section>
+
+      <section className="block">
+        <h2>Model allowance</h2>
+        <div className="kv-row"><span>Application cap (rolling 24 hours)</span><span>{limit} calls</span></div>
+        <div className="kv-row"><span>Used in the last 24 hours</span><span>{cap!.used}</span></div>
+        <div className="kv-row"><span>Remaining</span><span>{Math.max(0, limit - cap!.used)}</span></div>
+        <div className="kv-row"><span>Next call frees up</span><span>{cap!.oldest && cap!.used >= limit ? both(new Date(new Date(cap!.oldest).getTime() + 24 * 3600_000)) : "Not capped now"}</span></div>
+        <div className="kv-row"><span>Events waiting for analysis</span><span>{queued!.n}</span></div>
+        <div className="kv-row"><span>Provider (Google) free-tier quota</span><span>Not recorded by this system</span></div>
       </section>
 
       <section className="block">

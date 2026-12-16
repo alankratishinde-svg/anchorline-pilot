@@ -7,6 +7,12 @@ import { usd, signedUsd, shares, et, ist, stopText } from "@/lib/format";
 import { RowLink } from "@/components/RowLink";
 
 /** A research-approved candidate that never reached the broker: say why, honestly. */
+/** Whole first sentence, never cut mid-thought. */
+function firstSentence(t: string) {
+  const m = t.match(/^.*?[.!?](\s|$)/);
+  return (m ? m[0] : t).trim();
+}
+
 function eligibleText(createdAt: Date) {
   const ageH = (Date.now() - new Date(createdAt).getTime()) / 3.6e6;
   return ageH > 3 ? "Passed research; expired before an entry window (3 h limit)" : "Passed research; waiting for the entry window (open + 5 min)";
@@ -44,7 +50,7 @@ export default async function Ledger({ searchParams }: PageProps<"/review/ledger
   return (
     <Shell user={user} path="/review/ledger">
       <div className="eyebrow">Karthik · every decision, traded or not</div>
-      <h1>Decision ledger</h1>
+      <h1>Decisions</h1>
       <nav className="tabs" aria-label="Ledger">
         {(["trades", "skipped", "orders"] as const).map((t) => <Link key={t} href={`?tab=${t}`} aria-current={tab === t ? "page" : undefined}>{t === "trades" ? "Trades" : t === "skipped" ? "Skipped" : "Open orders"}</Link>)}
       </nav>
@@ -68,7 +74,7 @@ export default async function Ledger({ searchParams }: PageProps<"/review/ledger
               <td data-label="First fill">{et(t.first_fill_at)}<div className="muted small">{ist(t.first_fill_at)}</div></td>
               <td data-label="Sell by">{et(t.deadline_at)}</td>
               <td data-label="Policy">v{t.pv ?? 1}</td>
-              <td data-label="Result" className="n">{t.state === "closed" ? signedUsd(t.realized_pnl) : "open"}</td>
+              <td data-label="Result" className="n">{t.state === "closed" ? <><strong>{signedUsd(t.realized_pnl)}</strong><div className="small muted">closed {et(t.closed_at)}</div></> : t.state === "exiting" ? "Exit in progress" : t.state === "pending" ? "Order working" : <>Open<div className="small muted">result when flat</div></>}</td>
               <td data-label="Reason" className="small">{String(t.reason).slice(0, 140)} <a href={t.url} target="_blank" rel="noopener noreferrer">{t.publisher}</a></td>
             </RowLink>))}</tbody>
         </table>)}
@@ -79,8 +85,8 @@ export default async function Ledger({ searchParams }: PageProps<"/review/ledger
           <tbody>{skipped.map((s) => (
             <RowLink key={s.id} href={`/review/decisions/${s.id}`}>
               <td data-label="Ticker"><Link href={`/review/decisions/${s.id}`}>{s.ticker}</Link></td>
-              <td data-label="Why no trade"><strong>{s.action === "skip" ? stopText(s.skip_code) : s.refusal ? stopText(s.refusal) : eligibleText(s.created_at)}</strong>{s.action === "skip" && s.skip_code !== "MODEL_FAILURE" && <div className="small muted">{String(s.reason).slice(0, 120)}{String(s.reason).length > 120 ? "…" : ""}</div>}</td>
-              <td data-label="Score" className="n">{s.score === null ? "—" : Number(s.score).toFixed(2)}</td>
+              <td data-label="Why no trade"><strong>{s.action === "skip" ? stopText(s.skip_code) : s.refusal ? stopText(s.refusal) : eligibleText(s.created_at)}</strong>{s.action === "skip" && !["MODEL_FAILURE", "INVALID_OUTPUT"].includes(s.skip_code) && <div className="small muted">{firstSentence(String(s.reason))}</div>}{["MODEL_FAILURE", "INVALID_OUTPUT"].includes(s.skip_code) && <details className="small"><summary>Technical detail</summary>{String(s.reason).slice(0, 200)}</details>}</td>
+              <td data-label="Score" className="n">{["MODEL_FAILURE", "INVALID_OUTPUT"].includes(s.skip_code) || s.score === null ? <span className="muted">unscored</span> : Number(s.score).toFixed(2)}</td>
               <td data-label="When">{et(s.created_at)}</td>
               <td data-label="Story" className="small"><a href={s.url} target="_blank" rel="noopener noreferrer">{String(s.title).slice(0, 110)}</a> <span className="muted">· {s.publisher}</span></td>
             </RowLink>))}</tbody>

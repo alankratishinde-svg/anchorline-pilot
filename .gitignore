@@ -46,3 +46,6 @@ next-env.d.ts
 .env
 ACCESS.local.md
 !.env.example
+
+# design checker browser profile
+.taste-skill/
