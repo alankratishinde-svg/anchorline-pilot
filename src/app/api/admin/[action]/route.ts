@@ -6,7 +6,7 @@ import { q, one } from "@/lib/db";
 import { appEnv, has, need, settings, ASSIGNMENT } from "@/lib/config";
 import { broker } from "@/lib/alpaca";
 import { MIGRATIONS } from "@/lib/migrations.generated";
-import { send } from "@/lib/mail/gmail";
+import { send, closeImap } from "@/lib/mail/gmail";
 
 export const maxDuration = 60;
 
@@ -42,7 +42,7 @@ async function preflight(): Promise<Check[]> {
   } catch (e) { add("model", false, (e as Error).message.slice(0, 80)); }
   try {
     const c = new ImapFlow({ host: "imap.gmail.com", port: 993, secure: true, auth: { user: need("GMAIL_USER"), pass: need("GMAIL_APP_PASSWORD") }, logger: false });
-    await c.connect(); await c.logout();
+    await c.connect(); await closeImap(c);
     add("mail:imap", true, "login ok");
   } catch (e) { add("mail:imap", false, (e as Error).message.slice(0, 80)); }
   try {
@@ -112,7 +112,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
           auth = (h.match(/\b(dkim|spf|dmarc)=\w+/g) ?? []).join(" ") + (/mx\.google\.com/.test(h) ? " (mx.google.com)" : "");
         }
       }
-    } finally { await c.logout().catch(() => {}); }
+    } finally { await closeImap(c); }
     return Response.json({ send: sent.accepted ? "pass" : "fail", readBack: found ? "pass" : "fail", authResults: auth || "none" });
   }
 

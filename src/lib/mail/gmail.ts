@@ -15,6 +15,12 @@ function imap() {
   });
 }
 
+/** Log out politely, but never leave the socket open if Gmail is slow to answer. */
+export async function closeImap(c: ImapFlow) {
+  await Promise.race([c.logout().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
+  c.close();
+}
+
 /** Fetch INBOX messages with UID > afterUid, at most `max`. */
 export async function fetchInbox(afterUid: number, max = 10, since?: Date): Promise<{ uidvalidity: bigint; messages: Incoming[] }> {
   const c = imap();
@@ -28,8 +34,12 @@ export async function fetchInbox(afterUid: number, max = 10, since?: Date): Prom
       if (!uids || !uids.length) return { uidvalidity: BigInt(box.uidValidity), messages: [] };
       afterUid = Math.min(...uids) - 1;
     }
-    for await (const m of c.fetch(`${afterUid + 1}:*`, { uid: true, source: true, internalDate: true }, { uid: true })) {
-      if (m.uid <= afterUid) continue;
+    // Pick the UIDs first and fetch exactly those: breaking out of a running FETCH left sockets open,
+    // and Gmail then refused new logins ("Too many simultaneous connections").
+    const found = await c.search({ uid: `${afterUid + 1}:*` }, { uid: true });
+    const uids = (found || []).filter((u) => u > afterUid).sort((a, b) => a - b).slice(0, max);
+    if (!uids.length) return { uidvalidity: BigInt(box.uidValidity), messages: [] };
+    for await (const m of c.fetch(uids.join(","), { uid: true, source: true, internalDate: true }, { uid: true })) {
       const parsed = await simpleParser(m.source as Buffer);
       const ar = parsed.headerLines.filter((h) => h.key === "authentication-results").map((h) => h.line.replace(/^authentication-results:\s*/i, ""));
       out.push({
@@ -37,11 +47,10 @@ export async function fetchInbox(afterUid: number, max = 10, since?: Date): Prom
         from: parsed.headers.get("from") ? (parsed.headerLines.find((h) => h.key === "from")?.line.replace(/^from:\s*/i, "")) : undefined,
         authResults: ar, internalDate: m.internalDate instanceof Date ? m.internalDate : new Date(m.internalDate as unknown as string), subject: parsed.subject ?? "", text: parsed.text ?? "",
       });
-      if (out.length >= max) break;
     }
     return { uidvalidity: BigInt(box.uidValidity), messages: out };
   } finally {
-    await c.logout().catch(() => {});
+    await closeImap(c);
   }
 }
 
@@ -54,7 +63,7 @@ export async function inSent(messageId: string): Promise<boolean> {
     const r = await c.search({ header: { "message-id": messageId } }, { uid: true });
     return Array.isArray(r) && r.length > 0;
   } finally {
-    await c.logout().catch(() => {});
+    await closeImap(c);
   }
 }
 

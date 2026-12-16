@@ -36,7 +36,7 @@ async function job(c: Ctx, name: string, fn: () => Promise<string>) {
     await q(`update job_state set last_success=now(), last_error=null, attempts=0 where env=$1 and name=$2`, [c.env, name]);
     c.steps.push({ step: name, ok: true, note });
   } catch (e) {
-    const msg = e instanceof BrokerError ? `${e.kind}: ${e.message}` : (e as Error).message;
+    const msg = e instanceof BrokerError ? `${e.kind}: ${e.message}` : `${(e as Error).message}${(e as { responseText?: string }).responseText ? `: ${(e as { responseText?: string }).responseText}` : ""}`; // IMAP errors carry the server's reason in responseText
     await q(`update job_state set last_error=$3 where env=$1 and name=$2`, [c.env, name, msg.slice(0, 300)]);
     c.steps.push({ step: name, ok: false, note: msg.slice(0, 200) });
     if (e instanceof BrokerError && e.kind === "auth") await incident(c.env, "critical", "AUTH", `${name}: broker authentication failed`, `auth-${name}-${etDate(c.now)}`);
