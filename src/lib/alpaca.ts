@@ -64,7 +64,8 @@ export const broker = {
   latestQuote: (s: string) => data<{ quote: { ap: number; bp: number; t: string } }>(`/v2/stocks/${encodeURIComponent(s)}/quotes/latest?feed=iex`),
   latestTrade: (s: string) => data<{ trade: { p: number; t: string } }>(`/v2/stocks/${encodeURIComponent(s)}/trades/latest?feed=iex`),
   news: (start: string, pageToken?: string) =>
-    data<{ news: NewsItem[]; next_page_token: string | null }>(`/v1beta1/news?start=${encodeURIComponent(start)}&limit=50&sort=asc&include_content=false${pageToken ? `&page_token=${pageToken}` : ""}`),
+    // Newest first: fresh stories matter most; older unread ranges are reported as gaps.
+    data<{ news: NewsItem[]; next_page_token: string | null }>(`/v1beta1/news?start=${encodeURIComponent(start)}&limit=50&sort=desc&include_content=false${pageToken ? `&page_token=${pageToken}` : ""}`),
 };
 
 export type NewsItem = { id: number; headline: string; author: string; created_at: string; updated_at: string; summary: string; url: string; symbols: string[]; source: string };

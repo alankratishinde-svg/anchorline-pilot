@@ -7,7 +7,8 @@ import Decimal from "decimal.js";
 import { q, one, row, tx } from "./db";
 type FillRow = { side: string; qty: string; price: string; transacted_at: Date };
 import { appEnv, ASSIGNMENT, has, settings, externalWritesAllowed } from "./config";
-import { broker, BrokerError, TERMINAL, type Order } from "./alpaca";
+import { broker, BrokerError, TERMINAL, type Order, type NewsItem } from "./alpaca";
+import { ingestNews, parseState } from "./news";
 import { type Session, times, currentSession, nextSession, exitDeadline, inEntryWindow, sessionsRemaining, etDate, SCHEDULE, pilotSessions } from "./calendar";
 import { DEFAULT_RULES, sizeEntry, realized, type Rules } from "./risk";
 import { parseInstruction, applyChanges, entryBlockedBy } from "./policy";
@@ -28,12 +29,14 @@ async function incident(env: string, severity: string, kind: string, detail: str
   await q(`insert into incidents(env,severity,kind,detail,dedupe_key) values($1,$2,$3,$4,$5) on conflict (env,dedupe_key) do nothing`, [env, severity, kind, detail.slice(0, 500), key ?? null]);
 }
 
-async function job(c: Ctx, name: string, fn: () => Promise<string>) {
+async function job(c: Ctx, name: string, fn: () => Promise<string | { note: string; ran: boolean }>) {
   if (left(c) < 2500) { c.steps.push({ step: name, ok: true, note: "deferred: tick budget" }); return; }
   await q(`insert into job_state(env,name,last_attempt,attempts) values($1,$2,now(),1) on conflict(env,name) do update set last_attempt=now(), attempts=job_state.attempts+1`, [c.env, name]);
   try {
-    const note = await fn();
-    await q(`update job_state set last_success=now(), last_error=null, attempts=0 where env=$1 and name=$2`, [c.env, name]);
+    const out = await fn();
+    const { note, ran } = typeof out === "string" ? { note: out, ran: true } : out;
+    // A skipped, deferred or not-due step must never reset the success timestamp.
+    if (ran) await q(`update job_state set last_success=now(), last_error=null, attempts=0 where env=$1 and name=$2`, [c.env, name]);
     c.steps.push({ step: name, ok: true, note });
   } catch (e) {
     const msg = e instanceof BrokerError ? `${e.kind}: ${e.message}` : `${(e as Error).message}${(e as { responseText?: string }).responseText ? `: ${(e as { responseText?: string }).responseText}` : ""}`; // IMAP errors carry the server's reason in responseText
@@ -306,44 +309,44 @@ async function inbox(c: Ctx): Promise<string> {
 
 // ---------------------------------------------------------------------------
 // News ingest (Alpaca news; Benzinga-sourced). Stories → events.
-async function news(c: Ctx): Promise<string> {
-  const st = await one(`select cursor, last_success from job_state where env=$1 and name='news'`, [c.env]);
-  if (st?.last_success && Date.now() - new Date(st.last_success).getTime() < 4.5 * MIN) return "not due";
-  const startDefault = new Date(c.now.getTime() - 24 * 60 * MIN);
-  const cursor = st?.cursor ? new Date(Math.max(new Date(st.cursor).getTime() - 10 * MIN, startDefault.getTime())) : startDefault;
-  let token: string | undefined; let n = 0, ev = 0; let maxSeen = cursor;
+async function news(c: Ctx): Promise<{ note: string; ran: boolean }> {
+  const st = await one(`select cursor from job_state where env=$1 and name='news'`, [c.env]);
   const prior = [...c.sessions].reverse().find((s) => times(s).closeAt < c.now);
-  for (let page = 0; page < 4 && left(c) > 6000; page++) {
-    const r = await broker.news(cursor.toISOString(), token);
-    for (const it of r.news) {
+  let ev = 0;
+  const r = await ingestNews({
+    now: c.now,
+    timeLeft: () => left(c),
+    state: parseState(st?.cursor),
+    fetchPage: async (start, token) => { const res = await broker.news(start, token); return { items: res.news, next: res.next_page_token }; },
+    handle: async (raw) => {
+      const it = raw as NewsItem;
       const pub = new Date(it.created_at);
-      if (pub > maxSeen) maxSeen = pub;
-      if (!it.symbols?.length || it.symbols.length > 3) continue; // multi-name roundups are not issuer-specific
-      if (!/^[A-Z]{1,5}$/.test(it.symbols[0])) continue; // US common-stock symbol shape only; saves model calls
-      if (!freshness(pub, c.now, prior ? times(prior).closeAt : null).ok) continue;
-      if (!/^https:\/\//.test(it.url ?? "")) continue;
+      if (!it.symbols?.length || it.symbols.length > 3) return "filtered"; // multi-name roundups are not issuer-specific
+      if (!/^[A-Z]{1,5}$/.test(it.symbols[0])) return "filtered"; // US common-stock symbol shape only; saves model calls
+      if (!freshness(pub, c.now, prior ? times(prior).closeAt : null).ok) return "filtered";
+      if (!/^https:\/\//.test(it.url ?? "")) return "filtered";
       const excerpt = `${it.headline}\n${(it.summary ?? "").replace(/<[^>]+>/g, " ")}`.slice(0, 2000);
       const s = await one(`insert into stories(env,provider,provider_id,canonical_hash,url,publisher,source_id,title,excerpt,symbols,published_at)
         values($1,'alpaca',$2,$3,$4,$5,'alpaca:benzinga',$6,$7,$8,$9) on conflict(env,canonical_hash) do nothing returning id`,
         [c.env, String(it.id), sha(`alpaca:${it.id}`), canonicalUrl(it.url), it.source || "benzinga", it.headline.slice(0, 300), excerpt, it.symbols, pub]);
-      if (!s) continue;
-      n++;
+      if (!s) return "duplicate";
       const ticker = it.symbols[0];
       // Cluster with recent stories on the same ticker.
       const recent = await q(`select e.id, st.title from events e join stories st on st.id=e.primary_story_id where e.env=$1 and e.ticker=$2 and st.published_at > $3`, [c.env, ticker, new Date(pub.getTime() - 96 * 60 * MIN)]);
-      const match = recent.find((r) => sameEvent(r.title, it.headline));
+      const match = recent.find((x) => sameEvent(x.title, it.headline));
       if (match) {
         await q(`insert into event_stories values($1,$2) on conflict do nothing`, [match.id, s.id]);
       } else {
         const e = await one(`insert into events(env,ticker,fingerprint,primary_story_id) values($1,$2,$3,$4) on conflict do nothing returning id`, [c.env, ticker, sha(`${ticker}|${it.headline.toLowerCase()}`), s.id]);
         if (e) { await q(`insert into event_stories values($1,$2) on conflict do nothing`, [e.id, s.id]); ev++; }
       }
-    }
-    if (!r.next_page_token) break;
-    token = r.next_page_token;
-  }
-  await q(`update job_state set cursor=$3 where env=$1 and name=$2`, [c.env, "news", maxSeen.toISOString()]);
-  return `stories ${n}, new events ${ev}`;
+      return "inserted";
+    },
+  });
+  if (r.ran) await q(`update job_state set cursor=$3 where env=$1 and name=$2`, [c.env, "news", JSON.stringify(r.state)]);
+  if (r.gap) await incident(c.env, "low", "NEWS_GAP", `stories published ${r.gap.from} to ${r.gap.to} were not read this cycle (page or time limit)`, `news-gap-${r.gap.to.slice(0, 13)}`);
+  if (!r.ran) return { note: r.reason, ran: false };
+  return { note: `${r.reason}; stories ${r.inserted} new, ${r.duplicates} duplicate, ${r.filtered} filtered; new events ${ev}`, ran: true };
 }
 
 // ---------------------------------------------------------------------------
