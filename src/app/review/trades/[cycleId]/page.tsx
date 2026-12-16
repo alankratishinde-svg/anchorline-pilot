@@ -3,12 +3,10 @@ import { notFound } from "next/navigation";
 import { requireRole } from "@/lib/auth";
 import { q, one } from "@/lib/db";
 import { appEnv } from "@/lib/config";
-import { realized } from "@/lib/risk";
 import { Shell } from "@/components/Shell";
 import { PrintButton } from "@/components/PrintButton";
-import { usd, signedUsd, shares, both, et } from "@/lib/format";
-
-type Step = { key: string; label: string; at: Date | null; body: React.ReactNode };
+import { buildTradeView } from "@/lib/views/trade";
+import { usd, signedUsd, shares, both } from "@/lib/format";
 
 export default async function TradeReview({ params, searchParams }: PageProps<"/review/trades/[cycleId]">) {
   const user = await requireRole(["reviewer"], "/review/trades");
@@ -18,136 +16,138 @@ export default async function TradeReview({ params, searchParams }: PageProps<"/
   if (!/^\d+$/.test(cycleId)) notFound();
   const env = appEnv();
 
-  const cy = await one(`select * from cycles where id=$1 and env=$2`, [cycleId, env]);
-  if (!cy) notFound();
-  const d = await one(`select * from decisions where id=$1`, [cy.decision_id]);
-  const ev = await one(`select * from events where id=$1`, [d!.event_id]);
-  const story = await one(`select * from stories where id=$1`, [ev!.primary_story_id]);
-  const repeats = await one(`select count(*)::int n from event_stories where event_id=$1`, [ev!.id]);
-  const rc = await one(`select * from risk_checks where decision_id=$1 and refusal is null order by id limit 1`, [d!.id]);
-  const polThen = rc?.policy_id ? await one(`select version, rules, diff, applied_at from policies where id=$1`, [rc.policy_id]) : null;
-  const polNow = await one(`select version, rules, diff, applied_at, message_id from policies where env=$1 and status='active' order by version desc limit 1`, [env]);
-  const changed = polNow && polThen && polNow.version !== polThen.version
-    ? await q(`select version, diff, received_at, effective_at, applied_at from policies where env=$1 and version > $2 and version <= $3 order by version`, [env, polThen.version, polNow.version]) : [];
-  const intents = await q(`select * from intents where cycle_id=$1 order by id`, [cy.id]);
-  const orders = await q(`select b.* from broker_orders b join intents i on i.id=b.intent_id where i.cycle_id=$1 order by b.submitted_at`, [cy.id]);
-  const fills = await q(`select * from fills where cycle_id=$1 order by transacted_at`, [cy.id]);
-  const review = await one(`select * from source_reviews where cycle_id=$1`, [cy.id]);
-  const sv = d!.source_version_id ? await one(`select weight from source_versions where id=$1`, [d!.source_version_id]) : null;
-  const reports = await q(`select distinct r.id, r.session_date, r.type, r.status, r.created_at from reports r join report_items ri on ri.report_id=r.id where ri.cycle_id=$1 order by r.created_at`, [cy.id]);
+  const cycle = await one(`select * from cycles where id=$1 and env=$2`, [cycleId, env]);
+  if (!cycle) notFound();
+  const decision = (await one(`select * from decisions where id=$1 and env=$2`, [cycle.decision_id, env]))!;
+  const ev = (await one(`select * from events where id=$1 and env=$2`, [decision.event_id, env]))!;
+  const [story, cnt, risk] = await Promise.all([
+    one(`select * from stories where id=$1 and env=$2`, [ev.primary_story_id, env]),
+    one(`select count(*)::int n from event_stories where event_id=$1`, [ev.id]),
+    one(`select * from risk_checks where decision_id=$1 and refusal is null order by id limit 1`, [decision.id]),
+  ]);
+  const policyThen = risk?.policy_id ? await one(`select version from policies where id=$1 and env=$2`, [risk.policy_id, env]) : null;
+  // Later facts are loaded only for the reconciled view, so the THEN render never holds them.
+  const later = view === "now" ? await Promise.all([
+    one(`select version from policies where env=$1 and status='active' order by version desc limit 1`, [env]),
+    q(`select version, diff, applied_at from policies where env=$1 and version > $2 order by version`, [env, policyThen?.version ?? 1]),
+    q(`select b.id, b.side, b.qty, b.status, b.submitted_at from broker_orders b join intents i on i.id=b.intent_id where i.cycle_id=$1 and b.env=$2 order by b.submitted_at`, [cycle.id, env]),
+    q(`select id, side, qty, price, transacted_at from fills where cycle_id=$1 and env=$2 order by transacted_at`, [cycle.id, env]),
+    one(`select * from source_reviews where cycle_id=$1`, [cycle.id]),
+    q(`select distinct r.id, r.session_date, r.type, r.status, r.created_at from reports r join report_items ri on ri.report_id=r.id where ri.cycle_id=$1 and r.env=$2 order by r.created_at`, [cycle.id, env]),
+  ]) : null;
 
-  const memo = (d!.memo ?? {}) as Record<string, unknown>;
-  const entry = intents.find((i) => i.leg === "entry");
-  const entryOrder = orders.find((o) => o.side === "buy");
-  const r = realized(fills.map((f) => ({ side: f.side, qty: String(f.qty), price: String(f.price) })));
-  const requested = entry ? Number(entry.qty) : null;
-  const filledBuy = Number(r.boughtQty);
-  const buyTerminal = entryOrder && ["filled", "canceled", "expired", "rejected"].includes(entryOrder.status);
-  const remaining = requested !== null ? requested - filledBuy : null;
-  const a = (rc?.arithmetic ?? {}) as Record<string, string>;
-  const firstFill = fills.find((f) => f.side === "buy");
-
-  const fillState = requested === null ? "No order" :
-    filledBuy === 0 ? (buyTerminal ? `0 of ${requested} filled · order ${entryOrder!.status}` : `Working · 0 of ${requested} shares`) :
-    filledBuy < requested ? (buyTerminal ? `${shares(filledBuy)} filled · ${shares(remaining!)} ${entryOrder!.status === "canceled" ? "cancelled" : entryOrder!.status} · ${shares(r.held)} held` : `Partially filled · ${shares(filledBuy)} of ${requested} shares · ${shares(remaining!)} pending`) :
-    `Filled · ${shares(filledBuy)} of ${requested} shares`;
-
-  const steps: Step[] = [
-    { key: "published", label: "Published", at: story!.published_at, body: <><p>{story!.publisher} · <a href={story!.url} rel="noopener noreferrer" target="_blank">{story!.title}</a></p><p className="muted small">Story #{story!.id} · provider id {story!.provider_id} · {repeats!.n} stor{repeats!.n === 1 ? "y" : "ies"} grouped into event #{ev!.id}</p></> },
-    { key: "detected", label: "Detected", at: story!.discovered_at, body: <p>Ingested by the news job. Detection lag {Math.round((new Date(story!.discovered_at).getTime() - new Date(story!.published_at).getTime()) / 60000)} min.</p> },
-    { key: "approved", label: "Approved", at: rc?.created_at ?? null, body: rc ? <p>Risk check #{rc.id} approved {rc.approved_qty} shares, limit {usd(rc.limit_price)}, under policy v{polThen?.version ?? 1}. Binding constraint: {a.binding ?? "—"}.</p> : <p className="muted">No approved risk check.</p> },
-    { key: "submitted", label: "Submitted", at: entryOrder?.submitted_at ?? null, body: entryOrder ? <p>Broker order <span className="mono">{entryOrder.id}</span> · client id <span className="mono">{entryOrder.client_order_id}</span> · status {entryOrder.status}</p> : <p className="muted">Not yet at the broker.</p> },
-    { key: "filled", label: "Filled", at: firstFill?.transacted_at ?? null, body: fills.filter((f) => f.side === "buy").length ? <ul>{fills.filter((f) => f.side === "buy").map((f) => <li key={f.id} className="num">{shares(f.qty)} @ {usd(f.price)} · {et(f.transacted_at)} · <span className="mono">{f.id}</span></li>)}</ul> : <p className="muted">No confirmed fill.</p> },
-    { key: "closed", label: "Closed", at: cy.closed_at, body: cy.closed_at ? <p>Flat. Realized {signedUsd(cy.realized_pnl)} ({cy.exit_cause ?? "exit"}).</p> : <p className="muted">Open. Sell-by {both(cy.deadline_at)}.</p> },
-    { key: "reported", label: "Reported", at: reports[0]?.created_at ?? null, body: reports.length ? <ul>{reports.map((rp) => <li key={rp.id}><Link href={`/review/reports/${rp.id}`}>{rp.type} report for {String(rp.session_date).slice(0, 10)}</Link> · {rp.status}</li>)}</ul> : <p className="muted">Awaiting next report.</p> },
-  ];
-
-  const head = `${cy.symbol} · cycle #${cy.id}`;
-  const status = cy.state === "closed" ? "Closed" : cy.state === "void" ? "Void (no fills)" : cy.state === "exiting" ? "Exiting" : cy.state === "open" ? "Open" : "Pending";
+  const v = buildTradeView({
+    cycle, decision, story: story!, storyCount: cnt!.n, risk, policyThen, policyNow: later?.[0] ?? null, laterPolicies: later?.[1] ?? [],
+    intents: [], orders: later?.[2] ?? [], fills: later?.[3] ?? [], review: later?.[4] ?? null, sourceWeightAtEntry: Number(decision.source_weight), reports: later?.[5] ?? [],
+  }, view);
+  const a = v.risk?.a ?? {};
+  const back = sp.back ? `?${decodeURIComponent(String(sp.back))}` : "";
 
   return (
     <Shell user={user} path="/review/ledger">
-      <p className="small no-print"><Link href={`/review/ledger${sp.back ? `?${decodeURIComponent(String(sp.back))}` : ""}`}>← Decision ledger</Link></p>
-      <div className="grid cols-2" style={{ alignItems: "end" }}>
+      <p className="small no-print"><Link href={`/review/ledger${back}`}>← Decisions</Link></p>
+      <div className="col-main" style={{ alignItems: "end" }}>
         <div>
-          <div className="eyebrow">Transaction review · {status}</div>
-          <h1>{head}</h1>
-          <p className="lede">{String(memo.change ?? story!.title)}</p>
+          <div className="eyebrow">Transaction review · {v.stateLabel}</div>
+          <h1>{v.symbol} · cycle {v.cycleId}</h1>
+          <p className="lede">{v.memo.whatChanged ?? v.source.title}</p>
+          <p className="small">{view === "then" ? <>As known at approval, {both(v.asOf)}.</> : <>Reconciled with broker fills as of this page load, {both(new Date())}.</>}</p>
         </div>
-        <div className="stat" style={{ textAlign: "right" }}>
-          <div className="k">{cy.state === "closed" ? "Net result" : "Outstanding exposure"}</div>
-          <div className="v">{cy.state === "closed" ? signedUsd(cy.realized_pnl) : `${shares(r.held)} sh`}</div>
-          <div className="s">Data as of {both(new Date())}</div>
-          <p style={{ marginTop: 10 }}><a className="btn" href={story!.url} target="_blank" rel="noopener noreferrer">View original disclosure</a></p>
+        <div>
+          <p><a className="btn" href={v.source.url} target="_blank" rel="noopener noreferrer">View original disclosure</a></p>
+          <p className="small muted">{v.source.publisher}</p>
+          <div className="seg no-print" role="group" aria-label="Evidence view">
+            <Link href={`?view=then${sp.back ? `&back=${encodeURIComponent(String(sp.back))}` : ""}`} aria-current={view === "then"}>What was known then</Link>
+            <Link href={`?view=now${sp.back ? `&back=${encodeURIComponent(String(sp.back))}` : ""}`} aria-current={view === "now"}>Reconciled now</Link>
+          </div>
         </div>
       </div>
 
-      <div className="seg no-print" role="group" aria-label="Evidence view" style={{ marginTop: 18 }}>
-        <Link href={`?view=then`} aria-current={view === "then"}>What was known then</Link>
-        <Link href={`?view=now`} aria-current={view === "now"}>Reconciled now</Link>
-      </div>
-
-      <div className="grid cols-2" style={{ marginTop: 22 }}>
+      <div className="col-main" style={{ marginTop: 24 }}>
         <section>
-          <h2>Decision memo, frozen at entry</h2>
-          <p className="memo">{d!.reason}</p>
-          <p><strong>Counter-risk.</strong> {String(memo.counterRisk ?? "—")}</p>
-          {Array.isArray(memo.evidence) && (memo.evidence as { quote: string }[]).map((e, i) => <p key={i} className="quote">“{e.quote}”</p>)}
-          <p className="small muted">Score {Number(d!.score).toFixed(2)} = (materiality {String(memo.materiality)} + directness {String(memo.directness)} + timing {String(memo.timing)}) / 6 × source weight {Number(d!.source_weight).toFixed(2)} · model {d!.model} · prompt {d!.prompt_version}</p>
+          <h2>Decision memo, frozen at decision time</h2>
+          <div className="memo-q" style={{ marginTop: 12 }}><h3>What changed?</h3><p>{v.memo.whatChanged ?? <span className="notrec">Not recorded</span>}</p></div>
+          <div className="memo-q"><h3>Why it mattered</h3><p>{v.memo.whyItMattered ?? <span className="notrec">Not recorded</span>}</p></div>
+          <div className="memo-q"><h3>Why within three sessions?</h3><p>{v.memo.horizon ? <>Expected reaction within {v.memo.horizon} session{v.memo.horizon > 1 ? "s" : ""} (model horizon). </> : null}<span className="notrec">Short-term rationale was not recorded as its own field.</span></p></div>
+          <div className="memo-q"><h3>What could go wrong?</h3><p>{v.memo.risk ?? <span className="notrec">Not recorded</span>}</p></div>
+          {v.memo.evidence.map((e, i) => <p key={i} className="quote">“{e}” <span className="source">· {v.source.publisher}</span></p>)}
+          <div className="scores" aria-label="Signal scores, 0 to 2 each">
+            <span>Materiality <b>{v.memo.scores.materiality ?? "—"}/2</b></span><span>Directness <b>{v.memo.scores.directness ?? "—"}/2</b></span><span>Timing <b>{v.memo.scores.timing ?? "—"}/2</b></span>
+          </div>
+          <p className="small muted" style={{ marginTop: 6 }}>Score {v.memo.score.toFixed(2)} = sum ÷ 6 × source weight {v.memo.weight.toFixed(2)}; entry bar 0.65. A signal score, not a probability of profit. Model {v.memo.model} · prompt {v.memo.prompt}.</p>
         </section>
-        <section aria-labelledby="amounts">
-          <h2 id="amounts">Approved / Filled / Remaining</h2>
-          <p className="figure" style={{ fontSize: 18 }} role="status">{fillState}</p>
-          <dl className="kv">
-            <dt>Approved</dt><dd>{rc ? `${rc.approved_qty} sh · ${usd(rc.approved_usd)} at limit ${usd(rc.limit_price)}` : "—"}</dd>
-            <dt>Filled (avg)</dt><dd>{filledBuy ? `${shares(filledBuy)} sh @ ${usd(r.avgBuy)}` : "— Price pending"}</dd>
-            <dt>Policy</dt><dd>v{polThen?.version ?? 1} at decision{view === "now" && polNow && polNow.version !== polThen?.version ? ` · v${polNow.version} now` : ""}</dd>
-            <dt>Equity used</dt><dd>{usd(a.equity)}</dd>
-            <dt>Cap room</dt><dd>{usd(a.capDollars)} − held {usd(a.held)} − pending {usd(a.pendingSameSymbol)} = {usd(a.nominalRoom)}; less buffer {usd(a.buffer)} = {usd(a.bufferedRoom)}</dd>
-            <dt>Cash</dt><dd>{usd(a.cash)} − commitments {usd(a.commitments)} − reserve {usd(a.reserve)} = spendable {usd(a.spendable)}</dd>
-            <dt>Target</dt><dd>{usd(a.target)} (5% of equity)</dd>
-            <dt>Binding</dt><dd>{a.binding ?? "—"} → {a.qty ?? "—"} sh; post-trade exposure {a.postExposurePct ?? "—"}%</dd>
-          </dl>
-          {view === "now" && changed.length > 0 && (
-            <div className="banner" style={{ marginTop: 14 }}>
-              <strong>Policy changed after this decision.</strong>
-              {changed.map((p) => <p key={p.version} className="small">v{p.version}: {(p.diff as { text: string }[]).map((x) => x.text).join("; ")} · received {both(p.received_at)} · applied {both(p.applied_at)}</p>)}
-              <p className="small">The approval above stands as originally made; later limits apply to later actions only.</p>
+
+        <aside>
+          <div className="panel">
+            <h3>Risk approval{v.risk ? ` · policy v${v.risk.policyVersion}` : ""}</h3>
+            {v.risk ? <>
+              <div className="kv-row"><span>Approved</span><span>{v.risk.approvedQty} sh × {usd(v.risk.limit)} limit = {usd(v.risk.approvedUsd)}</span></div>
+              <div className="kv-row"><span>Binding rule</span><span>{a.binding ?? "Not recorded"}</span></div>
+              <div className="kv-row"><span>Target (5% of equity)</span><span>{usd(a.target)}</span></div>
+              <div className="kv-row"><span>Cap room</span><span>{usd(a.capDollars)} − held {usd(a.held)} − pending {usd(a.pendingSameSymbol)} = {usd(a.nominalRoom)}</span></div>
+              <div className="kv-row"><span>Execution buffer</span><span>−{usd(a.buffer)} → {usd(a.bufferedRoom)}</span></div>
+              {v.risk.cash && <>
+                <div className="kv-row"><span>Cash</span><span>{usd(v.risk.cash.cash)}</span></div>
+                <div className="kv-row"><span>Commitments</span><span>−{usd(v.risk.cash.commitments)}</span></div>
+                <div className="kv-row"><span>Reserve</span><span>−{usd(v.risk.cash.reserve)}</span></div>
+                <div className="kv-row"><span>{v.risk.cash.allowanceLabel}</span><span>{v.risk.cash.allowance ? `−${usd(v.risk.cash.allowance)}` : "—"}</span></div>
+                <div className="kv-row"><span><strong>Spendable (recorded)</strong></span><span><strong>{usd(v.risk.cash.spendable)}</strong></span></div>
+                {v.risk.cash.difference && <p className="small"><strong>Unexplained difference:</strong> {usd(v.risk.cash.difference)}.</p>}
+              </>}
+              <div className="kv-row"><span>Post-trade weight</span><span>{a.postExposurePct ?? "—"}% of {a.cap ? Number(a.cap) * 100 : "—"}% limit</span></div>
+            </> : <p className="muted">No approved risk check recorded.</p>}
+          </div>
+
+          {v.execution && (
+            <div className="panel" aria-labelledby="exe">
+              <h3 id="exe">Approved / filled / remaining</h3>
+              <div className="kv-row"><span>Approved</span><span>{v.risk?.approvedQty ?? "—"} sh</span></div>
+              <div className="kv-row"><span>Filled</span><span>{shares(v.execution.summary.filled)} sh{v.execution.summary.avg ? ` @ ${usd(v.execution.summary.avg)} avg` : ""}</span></div>
+              <div className="kv-row"><span>Pending at broker</span><span>{shares(v.execution.summary.pending)} sh</span></div>
+              <div className="kv-row"><span>Not filled ({v.execution.summary.unfilledStatus ?? "none"})</span><span>{shares(v.execution.summary.unfilledClosed)} sh</span></div>
+              <div className="kv-row"><span>Held now</span><span>{shares(v.execution.held)} sh</span></div>
+              {v.execution.summary.limitNotionalOnFilled && <>
+                <div className="kv-row"><span>Executed notional</span><span>{usd(v.execution.summary.executedNotional)}</span></div>
+                <div className="kv-row"><span>At limit, same quantity</span><span>{usd(v.execution.summary.limitNotionalOnFilled)}</span></div>
+                <p className="small">Filled {usd(v.execution.summary.belowLimit)} below the approved limit on the filled quantity. That is a price variance, not a profit.</p>
+              </>}
+              {v.execution.realized && <div className="kv-row"><span><strong>Realized result</strong></span><span><strong>{signedUsd(v.execution.realized)}</strong></span></div>}
             </div>
           )}
-        </section>
+        </aside>
       </div>
 
       <section className="block">
-        <h2>Evidence trail</h2>
+        <h2>Evidence timeline</h2>
         <ol className="trail" style={{ marginTop: 12 }}>
-          {steps.filter((s) => view === "now" || ["published", "detected", "approved"].includes(s.key)).map((s) => (
-            <li key={s.key} className={s.at ? "done" : "pending"}>
-              <details open={s.key === "published"}>
-                <summary><span style={{ minWidth: 96 }}>{s.label}</span><span className="muted small num">{s.at ? both(s.at) : "pending"}</span></summary>
-                <div className="step-body">{s.body}</div>
+          {v.steps.map((s) => (
+            <li key={s.key} className={s.state === "done" ? "done" : "pending"}>
+              <details open={s.key === "published" || s.key === "approved"}>
+                <summary><span style={{ minWidth: 150 }}>{s.label}{s.state === "failed" ? " · failed" : s.state === "pending" ? " · pending" : ""}</span><span className="muted small num">{s.at ? both(s.at) : "not yet"}</span></summary>
+                <div className="step-body">{s.detail}{s.link && <> · {s.link.href.startsWith("http") ? <a href={s.link.href} target="_blank" rel="noopener noreferrer">{s.link.text}</a> : <Link href={s.link.href}>{s.link.text}</Link>}</>}</div>
               </details>
             </li>
           ))}
         </ol>
-        {view === "then" && <p className="small muted">Showing only what was known when the order was approved. Switch to “Reconciled now” for fills, exit and reports.</p>}
+        {view === "then" && <p className="small muted">This view holds only what existed at approval: no fills, reports, later policy or outcome. Switch to “Reconciled now” for those.</p>}
       </section>
 
-      {view === "now" && (
+      {v.execution && (
         <section className="block">
-          <h2>Exit and result</h2>
-          <table className="records">
-            <thead><tr><th>Side</th><th className="n">Shares</th><th className="n">Price</th><th>Time</th><th>Execution id</th></tr></thead>
-            <tbody>{fills.map((f) => <tr key={f.id}><td data-label="Side">{f.side}</td><td data-label="Shares" className="n">{shares(f.qty)}</td><td data-label="Price" className="n">{usd(f.price)}</td><td data-label="Time">{et(f.transacted_at)}</td><td data-label="Execution id" className="mono">{f.id}</td></tr>)}</tbody>
-          </table>
-          <p className="num" style={{ marginTop: 10 }}>
-            {r.flat ? <>Net = proceeds {usd(Number(r.soldQty) * Number(r.avgSell))} − cost {usd(Number(r.boughtQty) * Number(r.avgBuy))} = <strong>{signedUsd(r.pnl)}</strong> (no commissions on Alpaca paper equities).</> : <>Held {shares(r.held)} shares; result pending until flat.</>}
-          </p>
-          <p>Source weight: {sv ? Number(sv.weight).toFixed(2) : "—"} at entry{review ? <> → {Number(review.new_weight).toFixed(2)} after this close (reward {Number(review.reward)}, n={review.n_after}{review.confounders ? `; confounders: ${review.confounders}` : ""}).</> : " · no update until the cycle closes."}</p>
-          <p className="small">Reported to Karthik: {reports.length ? reports.map((rp) => <Link key={rp.id} href={`/review/reports/${rp.id}`} style={{ marginRight: 10 }}>{String(rp.session_date).slice(0, 10)} {rp.type}</Link>) : "Awaiting next report"}</p>
+          <h2>Broker-confirmed fills</h2>
+          <details open={v.execution.fills.length <= 6}>
+            <summary>{v.execution.fills.length} fill{v.execution.fills.length === 1 ? "" : "s"}</summary>
+            <table className="records">
+              <thead><tr><th>Side</th><th className="n">Shares</th><th className="n">Price</th><th>Time</th><th>Execution reference</th></tr></thead>
+              <tbody>{v.execution.fills.map((f) => <tr key={f.id}><td data-label="Side">{f.side}</td><td data-label="Shares" className="n">{shares(f.qty)}</td><td data-label="Price" className="n">{usd(f.price)}</td><td data-label="Time">{both(f.at)}</td><td data-label="Reference" className="mono">…{f.id.slice(-8)}</td></tr>)}</tbody>
+            </table>
+          </details>
+          {v.policyChanges.length > 0 && <div className="banner" style={{ marginTop: 14 }}><strong>Policy changed after this decision.</strong>{v.policyChanges.map((p) => <p key={p.version} className="small">v{p.version}: {p.text} · applied {both(p.appliedAt)}</p>)}<p className="small">The approval above stands as made; later limits apply to later actions.</p></div>}
+          <p style={{ marginTop: 12 }}>Source weight at entry {v.memo.weight.toFixed(2)}{v.execution.review ? <> → {v.execution.review.next.toFixed(2)} after this close (n = {v.execution.review.n}{v.execution.review.confounders ? `; ${v.execution.review.confounders}` : ""}).</> : <>; learning updates once this position closes.</>}</p>
+          <p className="small">Reported to Karthik: {v.execution.reports.length ? v.execution.reports.map((r) => <Link key={r.id} href={`/review/reports/${r.id}`} style={{ marginRight: 12 }}>{r.label} ({r.status})</Link>) : "Awaiting the next report cutoff."}</p>
         </section>
       )}
-      <p className="no-print small" style={{ marginTop: 24 }}><PrintButton /> <span className="muted">Prints broker and story ids only; no credentials are stored here.</span></p>
+      <p className="no-print small" style={{ marginTop: 24 }}><PrintButton /> <span className="muted">Prints this view only; references are shortened.</span></p>
     </Shell>
   );
 }

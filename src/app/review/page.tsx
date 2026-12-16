@@ -1,91 +1,141 @@
 import Link from "next/link";
+import Decimal from "decimal.js";
 import { requireRole } from "@/lib/auth";
 import { q, one } from "@/lib/db";
 import { appEnv, ASSIGNMENT } from "@/lib/config";
 import { Shell } from "@/components/Shell";
-import { usd, signedUsd, both, ago, et } from "@/lib/format";
+import { Chart } from "@/components/Chart";
+import { systemSnapshot, sessionsReport } from "@/lib/views/data";
+import { position, holdingDay, type Snap } from "@/lib/views/portfolio";
+import { PILOT_SESSIONS } from "@/lib/views/status";
+import { etDate } from "@/lib/calendar";
+import { usd, signedUsd, both, et, shares, stopText } from "@/lib/format";
 
-const PILOT_DAYS = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18"];
-
-export default async function Status() {
+export default async function Overview() {
   const user = await requireRole(["reviewer"], "/review");
   const env = appEnv();
-  const lastRun = await one(`select * from runs where env=$1 order by started_at desc limit 1`, [env]);
-  const jobs = await q(`select * from job_state where env=$1`, [env]);
-  const job = (n: string) => jobs.find((j) => j.name === n);
-  const ctl = await one(`select entries_enabled, stop_reason from control where env=$1`, [env]);
-  const incidents = await q(`select * from incidents where env=$1 and closed_at is null order by opened_at desc limit 20`, [env]);
-  const snap = await one(`select * from snapshots where env=$1 order by observed_at desc limit 1`, [env]);
-  const commits = await one(`select coalesce(sum((b.qty-b.filled_qty)*b.limit_price),0) t from broker_orders b where b.env=$1 and b.side='buy' and b.status in ('new','accepted','partially_filled','pending_new')`, [env]);
-  const closed = await one(`select count(*)::int n, coalesce(sum(realized_pnl),0) pnl from cycles where env=$1 and state='closed'`, [env]);
-  const exitsDue = await q(`select id, symbol, deadline_at from cycles where env=$1 and state in ('open','exiting') order by deadline_at`, [env]);
-  const cost = await one(`select count(*)::int calls, sum(est_cost_usd) est from usage where env=$1 and session_date = (now() at time zone 'America/New_York')::date`, [env]);
-  const runsBySession = await q(`select session_date::text d, count(*)::int n, min(started_at) first from runs where env=$1 and session_date is not null group by 1`, [env]);
-  const reports = await q(`select session_date::text d, type, status, late from reports where env=$1`, [env]);
-  const policy = await one(`select version from policies where env=$1 and status='active' order by version desc limit 1`, [env]);
-
-  const hbAge = lastRun ? (Date.now() - new Date(lastRun.started_at).getTime()) / 60000 : Infinity;
-  const ran = hbAge < 3;
-  const fresh = (n: string, min: number) => {
-    const j = job(n);
-    if (!j?.last_success) return { ok: false, text: j?.last_error ? `failing: ${j.last_error}` : "never succeeded" };
-    const age = (Date.now() - new Date(j.last_success).getTime()) / 60000;
-    return { ok: age < min && !j.last_error, text: `${j.last_error ? `last error: ${j.last_error.slice(0, 80)} · ` : ""}ok ${ago(j.last_success)}` };
-  };
-  const feeds = [
-    ["Scheduler", { ok: ran, text: lastRun ? `last tick ${ago(lastRun.started_at)} (${lastRun.status})` : "no tick yet" }],
-    ["Broker reconciliation", fresh("reconcile", 3)],
-    ["Policy mailbox", fresh("inbox", 3)],
-    ["News feed", fresh("news", 15)],
-    ["Research model", fresh("research", 30)],
-    ["Reports", fresh("reports", 3)],
-  ] as const;
-  const equity = snap ? Number(snap.equity) : null;
-  const cashAfter = snap ? Number(snap.cash) - Number(commits!.t) : null;
+  const [sys, sessions, snap, series, commit, cycles, policy, latest, research, cost, closed] = await Promise.all([
+    systemSnapshot(env), sessionsReport(env),
+    one<Snap>(`select observed_at, equity::text, cash::text, long_value::text, positions from snapshots where env=$1 order by observed_at desc limit 1`, [env]),
+    q(`select observed_at, equity from snapshots where env=$1 order by observed_at`, [env]),
+    one(`select coalesce(sum((qty-filled_qty)*limit_price),0)::text t, count(*)::int n from broker_orders where env=$1 and side='buy' and status in ('new','accepted','partially_filled','pending_new')`, [env]),
+    q(`select cy.*, (select sum(case when side='buy' then qty else -qty end) from fills f where f.cycle_id=cy.id)::text held,
+         (select sum(qty*price)/nullif(sum(qty),0) from fills f where f.cycle_id=cy.id and side='buy')::text avg_buy
+       from cycles cy where cy.env=$1 and cy.state in ('open','exiting','pending') order by cy.deadline_at nulls last`, [env]),
+    one(`select version, rules, applied_at from policies where env=$1 and status='active' order by version desc limit 1`, [env]),
+    one(`select cy.id, cy.symbol, cy.state, d.reason, d.memo, st.url, st.publisher, d.created_at from cycles cy join decisions d on d.id=cy.decision_id join events e on e.id=d.event_id join stories st on st.id=e.primary_story_id where cy.env=$1 and cy.state<>'void' order by cy.created_at desc limit 1`, [env]),
+    q(`select coalesce(skip_code, action) k, count(*)::int n from decisions where env=$1 group by 1 order by 2 desc`, [env]),
+    one(`select count(*)::int calls, count(*) filter (where not ok)::int failed from usage where env=$1 and session_date=$2`, [env, etDate(new Date())]),
+    one(`select count(*)::int n, coalesce(sum(realized_pnl),0)::text pnl from cycles where env=$1 and state='closed'`, [env]),
+  ]);
+  const p = snap ? position(snap, ASSIGNMENT.startingEquity, commit!.t) : null;
+  const rules = { cap: 0.1, maxHoldSessions: 3, cashReserveUsd: 0, ...(policy?.rules ?? {}) };
+  const marks = new Map((snap?.positions ?? []).map((x) => [x.symbol, x]));
+  const nextExit = cycles.find((c) => c.deadline_at);
+  const nextReport = sessions.find((s) => s.state === "Current" || s.state === "Upcoming");
+  const today = etDate(new Date());
+  const memo = (latest?.memo ?? {}) as Record<string, string>;
+  const warn = sys.overall.health === "degraded" || sys.incidents.some((i) => !i.closed_at && i.severity === "critical" && !i.recoveredAt);
+  const totalDecisions = research.reduce((a, r) => a + r.n, 0);
 
   return (
     <Shell user={user} path="/review">
-      <div className="eyebrow">Karthik · investment desk</div>
-      <h1>{ran ? "The system is running." : "The system has not run in the last 3 minutes."}</h1>
-      <p className="lede">Last heartbeat {lastRun ? both(lastRun.started_at) : "never"}. New entries are <strong>{ctl?.stop_reason ? `stopped (${ctl.stop_reason})` : ctl?.entries_enabled ? "enabled" : "disabled"}</strong>; exits and reconciliation always run. Policy v{policy?.version ?? 1} active.</p>
-
-      <section className="block">
-        <h2>Did it run?</h2>
-        <table className="health" style={{ marginTop: 8 }}>
-          <thead><tr><th>Component</th><th>Status</th><th>Detail</th></tr></thead>
-          <tbody>{feeds.map(([k, v]) => <tr key={k}><td data-label="Component">{k}</td><td data-label="Status"><span className={`status ${v.ok ? "ok" : "bad"}`}>{v.ok ? "Healthy" : "Attention"}</span></td><td data-label="Detail" className="small">{v.text}</td></tr>)}</tbody>
-        </table>
-        <h3 style={{ marginTop: 18 }}>Pilot sessions</h3>
-        <table className="records">
-          <thead><tr><th>Session (ET)</th><th>Runs</th><th>Pre-open report</th></tr></thead>
-          <tbody>{PILOT_DAYS.map((d) => {
-            const r = runsBySession.find((x) => x.d === d);
-            const rep = reports.find((x) => x.d === d && x.type === "preopen");
-            const past = new Date(`${d}T21:00:00Z`) < new Date();
-            return <tr key={d}><td data-label="Session">{d}</td><td data-label="Runs">{r ? `${r.n} ticks from ${et(r.first)}` : past ? "Missed: the system went live on 15 Dec at 18:10 IST. Nothing was back-filled." : "Upcoming"}</td><td data-label="Report">{rep ? `${rep.status}${rep.late ? " (late)" : ""}` : past ? "Not sent" : "Due open − 30 min"}</td></tr>;
-          })}</tbody>
-        </table>
-      </section>
-
-      {incidents.length > 0 && (
-        <section className="block" aria-labelledby="exc">
-          <h2 id="exc">Open exceptions ({incidents.length})</h2>
-          <ul>{incidents.map((i) => <li key={i.id}><strong>{i.kind}</strong> · {i.severity} · {i.detail} <span className="muted small">{both(i.opened_at)}</span></li>)}</ul>
-        </section>
-      )}
-
-      <section className="block">
-        <h2>Portfolio</h2>
-        <div className="grid cols-4" style={{ marginTop: 10 }}>
-          <div className="stat"><div className="k">Equity</div><div className="v">{equity === null ? "—" : usd(equity)}</div><div className="s">{equity === null ? "No confirmed snapshot" : `${signedUsd(equity - ASSIGNMENT.startingEquity)} vs $100,000 · ${et(snap!.observed_at)}`}</div></div>
-          <div className="stat"><div className="k">Cash after commitments</div><div className="v">{cashAfter === null ? "—" : usd(cashAfter)}</div><div className="s">{cashAfter !== null && cashAfter > 0 ? "Positive" : cashAfter === null ? "Unknown" : "NOT POSITIVE"}</div></div>
-          <div className="stat"><div className="k">Completed trades</div><div className="v">{closed!.n} / 20</div><div className="s">Realized {signedUsd(closed!.pnl)}</div></div>
-          <div className="stat"><div className="k">Model calls today</div><div className="v">{cost!.calls}</div><div className="s">{cost!.est ? `est. ${usd(cost!.est)}` : "free tier; billed amount unverified"} · <Link href="/review/cost">cost</Link></div></div>
+      {warn && <div className="warnline" role="alert"><span><strong>{sys.overall.label}.</strong> {sys.entry}.</span><Link href="/review/system">View system status</Link></div>}
+      <div className="col-main">
+        <div>
+          <div className="eyebrow">Portfolio equity · Alpaca paper account</div>
+          {p ? <>
+            <div className="lede-figure">{usd(p.equity)}</div>
+            <p className="num"><span className={`flag ${Number(p.change) > 0 ? "" : Number(p.change) < 0 ? "down" : "flat"}`}>{signedUsd(p.change)} ({Number(p.changePct) > 0 ? "+" : ""}{p.changePct}%)</span> vs $100,000 start · <span className="source">broker snapshot {both(p.asOf)}</span></p>
+          </> : <p className="lede">No confirmed broker snapshot yet.</p>}
+          {latest && <p className="small" style={{ marginBottom: 6 }}>Latest position: <strong>{latest.symbol}</strong> · {latest.state} · <Link href={`/review/trades/${latest.id}`}>Review trade →</Link></p>}
+          <Chart points={series.map((s) => ({ at: new Date(s.observed_at), value: Number(s.equity) }))} baseline={ASSIGNMENT.startingEquity} label="Portfolio equity" />
         </div>
-        <h3 style={{ marginTop: 18 }}>Exits due</h3>
-        {exitsDue.length === 0 ? <p className="muted">No open positions.</p> :
-          <ul>{exitsDue.map((x) => <li key={x.id}><Link href={`/review/trades/${x.id}`}>{x.symbol}</Link> · sell by {both(x.deadline_at)}</li>)}</ul>}
+        <aside>
+          <div className="panel">
+            <h3>Cash and holdings</h3>
+            {p ? <>
+              <div className="allocbar" role="img" aria-label={`Invested ${p.investedPct}%, cash ${(100 - Number(p.investedPct)).toFixed(1)}%`}><span style={{ width: `${p.investedPct}%` }} /><span style={{ flex: 1 }} /></div>
+              <div className="small muted">Solid: invested {p.investedPct}% · Hatched: cash</div>
+              <div className="kv-row"><span>Broker cash</span><span>{usd(p.cash)}</span></div>
+              <div className="kv-row"><span>Open buy orders (committed)</span><span>{Number(p.commitments) > 0 ? `−${usd(p.commitments)}` : usd(0)}</span></div>
+              <div className="kv-row"><span><strong>Cash after commitments</strong></span><span><strong>{usd(p.cashAfterCommitments)}</strong></span></div>
+              <div className="kv-row"><span>Holdings at market</span><span>{usd(p.invested)}</span></div>
+              <div className="kv-row"><span>Total equity</span><span>{usd(p.equity)}</span></div>
+              <p className="source" style={{ marginTop: 6 }}>{p.reconciles ? "Cash + holdings = equity in this snapshot." : `Cash + holdings differ from equity by ${usd(p.reconDiff)}; check the broker.`}</p>
+            </> : <p className="muted">Not recorded yet.</p>}
+          </div>
+          <div className="panel">
+            <h3>Progress</h3>
+            <div className="kv-row"><span>Completed trades</span><span>{closed!.n} / 20</span></div>
+            <div className="kv-row"><span>Realized result</span><span>{signedUsd(closed!.pnl)}</span></div>
+            <div className="kv-row"><span>Open positions</span><span>{cycles.filter((c) => c.state !== "pending").length}</span></div>
+            <div className="kv-row"><span>Sessions left</span><span>{sessions.filter((s) => s.state === "Current" || s.state === "Upcoming").length} of 5</span></div>
+          </div>
+        </aside>
+      </div>
+
+      <div className="col-main" style={{ marginTop: 26 }}>
+        <section className="panel">
+          <h2>Latest investment decision</h2>
+          {latest ? <>
+            <p style={{ marginTop: 8 }}><strong>{latest.symbol}</strong> · {memo.change ?? latest.reason}</p>
+            <p className="small">{latest.reason}</p>
+            {memo.counterRisk && <p className="small"><strong>What could go wrong:</strong> {memo.counterRisk}</p>}
+            <p><Link className="btn" href={`/review/trades/${latest.id}`}>Review trade</Link> <a className="small" style={{ marginLeft: 12 }} href={latest.url} target="_blank" rel="noopener noreferrer">Original source · {latest.publisher}</a></p>
+          </> : <p className="muted">No position has been opened yet. Every decision, including skips, is in <Link href="/review/ledger?tab=skipped">Decisions</Link>.</p>}
+        </section>
+        <aside className="panel">
+          <h3>Next obligations</h3>
+          <div className="kv-row"><span>Next exit</span><span>{nextExit ? <Link href={`/review/trades/${nextExit.id}`}>{nextExit.symbol} by {et(nextExit.deadline_at)}</Link> : "None"}</span></div>
+          <div className="kv-row"><span>Active policy</span><span><Link href="/review/policy">v{policy?.version ?? 1}</Link> · {(rules.cap * 100).toFixed(0)}% cap · {rules.maxHoldSessions} sessions</span></div>
+          <div className="kv-row"><span>Next report</span><span>{nextReport ? (nextReport.report ? `${nextReport.date}: ${nextReport.report.status}` : `${nextReport.date}: due 30 min before open`) : "Pilot ended"}</span></div>
+          <div className="kv-row"><span>Entries</span><span>{sys.entry}</span></div>
+        </aside>
+      </div>
+
+      <section className="block">
+        <h2>Open positions and outstanding orders</h2>
+        {cycles.length === 0 ? <p className="muted">No open positions or working orders.</p> :
+          <table className="records">
+            <thead><tr><th>Ticker</th><th className="n">Shares</th><th className="n">Avg entry</th><th className="n">Latest mark</th><th className="n">Market value</th><th className="n">Unrealized</th><th className="n">Weight vs limit</th><th>Holding day</th><th>Sell by</th></tr></thead>
+            <tbody>{cycles.map((c) => {
+              const m = marks.get(c.symbol);
+              const held = new Decimal(c.held ?? 0);
+              const unreal = m && c.avg_buy ? new Decimal(m.price).sub(c.avg_buy).mul(held) : null;
+              const weight = m && p ? new Decimal(m.value).div(p.equity).mul(100) : null;
+              return (
+                <tr key={c.id}>
+                  <td data-label="Ticker"><Link href={`/review/trades/${c.id}`}>{c.symbol}</Link><div className="small muted">{c.state}</div></td>
+                  <td data-label="Shares" className="n">{shares(held.toString())}</td>
+                  <td data-label="Avg entry" className="n">{c.avg_buy ? usd(c.avg_buy) : "— Price pending"}</td>
+                  <td data-label="Latest mark" className="n">{m ? usd(m.price) : "Not recorded"}{m && p && <div className="source">{et(p.asOf)}</div>}</td>
+                  <td data-label="Market value" className="n">{m ? usd(m.value) : "—"}</td>
+                  <td data-label="Unrealized" className="n">{unreal ? signedUsd(unreal.toFixed(2)) : "—"}</td>
+                  <td data-label="Weight" className="n">{weight ? `${weight.toFixed(2)}% of ${(rules.cap * 100).toFixed(0)}%` : "—"}</td>
+                  <td data-label="Holding day">{(() => { const h = holdingDay(c.first_fill_session ? String(c.first_fill_session).slice(0, 10) : null, today, PILOT_SESSIONS); return h ? `Day ${h} of ${rules.maxHoldSessions}` : "—"; })()}</td>
+                  <td data-label="Sell by">{et(c.deadline_at)}</td>
+                </tr>);
+            })}</tbody>
+          </table>}
+        {Number(commit!.n) > 0 && <p className="small">{commit!.n} working buy order(s) at the broker. See <Link href="/review/ledger?tab=orders">open orders</Link>.</p>}
       </section>
+
+      <div className="col-main" style={{ marginTop: 26 }}>
+        <section className="panel">
+          <h2>Research so far</h2>
+          <p className="small muted">{totalDecisions} decisions recorded, one per unique news event. Failed model calls are unscored setup errors, not low-quality news.</p>
+          <ul className="funnel">{research.slice(0, 7).map((r) => (
+            <li key={r.k}><span>{r.k === "consider" ? "Passed research" : stopText(r.k)}</span><span className="num">{r.n}</span><span className="bar-wrap"><span className="bar" style={{ display: "block", width: `${(r.n / Math.max(1, totalDecisions)) * 100}%` }} /></span></li>))}</ul>
+          <p style={{ marginTop: 10 }}><Link href="/review/intelligence">Open the news-to-trade view</Link></p>
+        </section>
+        <aside className="panel">
+          <h3>Sessions and cost</h3>
+          {sessions.map((s) => <div key={s.date} className="kv-row"><span>{s.date}</span><span>{s.state}{s.report ? ` · report ${s.report.status}` : ""}</span></div>)}
+          <div className="kv-row"><span>Model calls today</span><span>{cost!.calls} ({cost!.failed} failed)</span></div>
+          <p className="small"><Link href="/review/cost">Daily cost</Link> · <Link href="/review/system">System status</Link></p>
+        </aside>
+      </div>
     </Shell>
   );
 }
