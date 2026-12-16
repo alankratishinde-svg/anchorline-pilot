@@ -51,6 +51,6 @@ export const settings = {
   alertAddress: () => process.env.ALERT_ADDRESS || process.env.GMAIL_USER || "",
   secUserAgent: () => process.env.SEC_USER_AGENT || "",
   reportRecipient: () => process.env.REPORT_RECIPIENT || ASSIGNMENT.authorizedSender,
-  promptVersion: "research-v1",
+  promptVersion: "research-v2", // v2: scalar prior/new values and field limits in the prompt
   parserVersion: "policy-parser-v1",
 };

@@ -98,3 +98,56 @@ describe("news ingestion schedule (Critical)", () => {
     expect(parseState("2026-12-14T14:02:47.000Z")).toEqual({ cursor: "2026-12-14T14:02:47.000Z", lastFetchAt: null });
   });
 });
+
+import { addGap, recoverGap } from "@/lib/news";
+describe("news gap recovery", () => {
+  const now = new Date("2026-12-16T16:00:00Z");
+  const base = { cursor: "2026-12-16T15:55:00.000Z", lastFetchAt: null };
+  it("a gap is persisted separately from the fresh cursor", () => {
+    const s = addGap(base, { from: "2026-12-16T12:00:00.000Z", to: "2026-12-16T13:00:00.000Z" });
+    expect(s.cursor).toBe(base.cursor);
+    expect(s.gaps).toHaveLength(1);
+  });
+  it("recovers a gap with a bounded range and removes it when complete", async () => {
+    const calls: string[] = [];
+    const st = addGap(base, { from: "2026-12-16T12:00:00.000Z", to: "2026-12-16T13:00:00.000Z" });
+    const r = await recoverGap({ now, timeLeft: () => 20_000, state: st, fetchRange: async (f, t) => { calls.push(`${f}|${t}`); return { items: [{ id: 1, created_at: "2026-12-16T12:30:00Z" }], next: null }; }, handle: async () => "inserted" });
+    expect(calls).toEqual(["2026-12-16T12:00:00.000Z|2026-12-16T13:00:00.000Z"]);
+    expect(r.status).toBe("recovered");
+    expect(r.state.gaps).toEqual([]);
+    expect(r.state.cursor).toBe(base.cursor);
+  });
+  it("interrupted page keeps the unread remainder with a one-second overlap", async () => {
+    let budget = 12_000;
+    const st = addGap(base, { from: "2026-12-16T12:00:00.000Z", to: "2026-12-16T13:00:00.000Z" });
+    const r = await recoverGap({ now, timeLeft: () => (budget -= 2000), state: st,
+      fetchRange: async () => ({ items: [{ id: 1, created_at: "2026-12-16T12:50:00Z" }, { id: 2, created_at: "2026-12-16T12:40:00Z" }, { id: 3, created_at: "2026-12-16T12:30:00Z" }], next: "x" }), handle: async () => "inserted" });
+    expect(r.status).toBe("partial");
+    expect(r.state.gaps![0]).toEqual({ from: "2026-12-16T12:00:00.000Z", to: "2026-12-16T12:40:01.000Z" });
+  });
+  it("valid empty response completes the gap (no results is not no request)", async () => {
+    const r = await recoverGap({ now, timeLeft: () => 20_000, state: addGap(base, { from: "2026-12-16T12:00:00.000Z", to: "2026-12-16T13:00:00.000Z" }), fetchRange: async () => ({ items: [], next: null }), handle: async () => "inserted" });
+    expect(r.status).toBe("recovered");
+  });
+  it("provider failure leaves the gap in place", async () => {
+    const st = addGap(base, { from: "2026-12-16T12:00:00.000Z", to: "2026-12-16T13:00:00.000Z" });
+    await expect(recoverGap({ now, timeLeft: () => 20_000, state: st, fetchRange: async () => { throw new Error("500"); }, handle: async () => "inserted" })).rejects.toThrow();
+    expect(st.gaps).toHaveLength(1);
+  });
+  it("gaps older than 24 h are marked expired, never read", async () => {
+    let called = false;
+    const r = await recoverGap({ now, timeLeft: () => 20_000, state: addGap(base, { from: "2026-12-14T10:00:00.000Z", to: "2026-12-14T11:00:00.000Z" }), fetchRange: async () => { called = true; return { items: [], next: null }; }, handle: async () => "inserted" });
+    expect(called).toBe(false);
+    expect(r.status).toBe("expired");
+    expect(r.state.expiredGaps).toBe(1);
+  });
+  it("duplicates on restart are not double-counted", async () => {
+    const seen = new Set<number>();
+    const h = async (it: { id: number }) => (seen.has(it.id) ? "duplicate" : (seen.add(it.id), "inserted")) as "inserted" | "duplicate";
+    const st = addGap(base, { from: "2026-12-16T12:00:00.000Z", to: "2026-12-16T13:00:00.000Z" });
+    const f = async () => ({ items: [{ id: 7, created_at: "2026-12-16T12:30:00Z" }], next: null });
+    const a = await recoverGap({ now, timeLeft: () => 20_000, state: st, fetchRange: f, handle: h });
+    const b = await recoverGap({ now, timeLeft: () => 20_000, state: st, fetchRange: f, handle: h });
+    expect([a.inserted, b.inserted]).toEqual([1, 0]);
+  });
+});

@@ -3,23 +3,26 @@
 import { z } from "zod";
 import { score, THRESHOLD } from "../learning";
 
+/** Shared contract: the prompt and the validator read the same limits (parity-tested). */
+export const LIMITS = { eventType: 120, change: 500, value: 60, quote: 400, companyImpact: 600, counterRisk: 400, reason: 600 } as const;
+
 export const Memo = z.object({
   eventId: z.string(),
   ticker: z.string(),
-  eventType: z.string().max(120),
-  change: z.string().max(500),
-  priorValue: z.string().max(60).nullable(),
-  newValue: z.string().max(60).nullable(),
-  evidence: z.array(z.object({ sourceId: z.string(), quote: z.string().min(8).max(400) })).min(1).max(3),
-  companyImpact: z.string().max(600),
+  eventType: z.string().max(LIMITS.eventType),
+  change: z.string().max(LIMITS.change),
+  priorValue: z.string().max(LIMITS.value).nullable(),
+  newValue: z.string().max(LIMITS.value).nullable(),
+  evidence: z.array(z.object({ sourceId: z.string(), quote: z.string().min(8).max(LIMITS.quote) })).min(1).max(3),
+  companyImpact: z.string().max(LIMITS.companyImpact),
   horizonSessions: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   direction: z.enum(["positive", "negative", "unclear"]),
   materiality: z.union([z.literal(0), z.literal(1), z.literal(2)]),
   directness: z.union([z.literal(0), z.literal(1), z.literal(2)]),
   timing: z.union([z.literal(0), z.literal(1), z.literal(2)]),
-  counterRisk: z.string().max(400),
+  counterRisk: z.string().max(LIMITS.counterRisk),
   action: z.enum(["consider", "skip"]),
-  reason: z.string().max(600),
+  reason: z.string().max(LIMITS.reason),
 }).strict();
 export type Memo = z.infer<typeof Memo>;
 
@@ -38,7 +41,7 @@ export type Verdict = { action: "consider" | "skip"; code: string; score: number
 
 export function validateMemo(raw: unknown, input: ResearchInput, weight: number, finalDay: boolean): Verdict {
   const parsed = Memo.safeParse(raw);
-  if (!parsed.success) return { action: "skip", code: "INVALID_OUTPUT", score: 0, reason: `schema: ${parsed.error.issues[0]?.message ?? "invalid"}` };
+  if (!parsed.success) return { action: "skip", code: "INVALID_OUTPUT", score: 0, reason: `schema: ${parsed.error.issues[0]?.path.join(".") || "root"}: ${parsed.error.issues[0]?.message ?? "invalid"}` };
   const m = parsed.data;
   if (m.eventId !== input.eventId) return { action: "skip", code: "INVALID_OUTPUT", score: 0, reason: "eventId mismatch" };
   if (!input.tickerCandidates.includes(m.ticker)) return { action: "skip", code: "TICKER_CONFLICT", score: 0, reason: `ticker ${m.ticker} not among candidates` };

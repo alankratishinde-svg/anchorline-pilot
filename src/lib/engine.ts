@@ -8,14 +8,16 @@ import { q, one, row, tx } from "./db";
 type FillRow = { side: string; qty: string; price: string; transacted_at: Date };
 import { appEnv, ASSIGNMENT, has, settings, externalWritesAllowed } from "./config";
 import { broker, BrokerError, TERMINAL, type Order, type NewsItem } from "./alpaca";
-import { ingestNews, parseState } from "./news";
+import { ingestNews, parseState, addGap, recoverGap, type Item } from "./news";
 import { type Session, times, currentSession, nextSession, exitDeadline, inEntryWindow, sessionsRemaining, etDate, SCHEDULE, pilotSessions } from "./calendar";
 import { DEFAULT_RULES, sizeEntry, realized, type Rules } from "./risk";
 import { parseInstruction, applyChanges, entryBlockedBy } from "./policy";
 import { verifySender } from "./mailauth";
 import { canonicalUrl, sha, sameEvent, freshness, issuerMatches } from "./research/dedupe";
-import { validateMemo, type ResearchInput } from "./research/validate";
-import { research, SYSTEM_PROMPT } from "./research/gemini";
+import { validateMemo, Memo, type ResearchInput } from "./research/validate";
+import { SYSTEM_PROMPT, type ModelCall } from "./research/gemini";
+import { reserve, finalize, dispatch, markStaleUnknown } from "./research/gateway";
+import { runResearch } from "./research/runner";
 import { updatedWeight, reward } from "./learning";
 import { fetchInbox, send, inSent } from "./mail/gmail";
 import { buildReport } from "./report";
@@ -313,12 +315,7 @@ async function news(c: Ctx): Promise<{ note: string; ran: boolean }> {
   const st = await one(`select cursor from job_state where env=$1 and name='news'`, [c.env]);
   const prior = [...c.sessions].reverse().find((s) => times(s).closeAt < c.now);
   let ev = 0;
-  const r = await ingestNews({
-    now: c.now,
-    timeLeft: () => left(c),
-    state: parseState(st?.cursor),
-    fetchPage: async (start, token) => { const res = await broker.news(start, token); return { items: res.news, next: res.next_page_token }; },
-    handle: async (raw) => {
+  const handle = async (raw: Item): Promise<"inserted" | "duplicate" | "filtered"> => {
       const it = raw as NewsItem;
       const pub = new Date(it.created_at);
       if (!it.symbols?.length || it.symbols.length > 3) return "filtered"; // multi-name roundups are not issuer-specific
@@ -341,73 +338,138 @@ async function news(c: Ctx): Promise<{ note: string; ran: boolean }> {
         if (e) { await q(`insert into event_stories values($1,$2) on conflict do nothing`, [e.id, s.id]); ev++; }
       }
       return "inserted";
-    },
+    };
+  const r = await ingestNews({
+    now: c.now,
+    timeLeft: () => left(c),
+    state: parseState(st?.cursor),
+    fetchPage: async (start, token) => { const res = await broker.news(start, token); return { items: res.news, next: res.next_page_token }; },
+    handle,
   });
-  if (r.ran) await q(`update job_state set cursor=$3 where env=$1 and name=$2`, [c.env, "news", JSON.stringify(r.state)]);
-  if (r.gap) await incident(c.env, "low", "NEWS_GAP", `stories published ${r.gap.from} to ${r.gap.to} were not read this cycle (page or time limit)`, `news-gap-${r.gap.to.slice(0, 13)}`);
+  let state = addGap(r.state, r.gap);
+  if (r.ran) await q(`update job_state set cursor=$3 where env=$1 and name=$2`, [c.env, "news", JSON.stringify(state)]);
+  if (r.gap) await incident(c.env, "low", "NEWS_GAP", `stories published ${r.gap.from} to ${r.gap.to} were not read this cycle; queued for recovery`, `news-gap-${r.gap.to.slice(0, 13)}`);
+  // Spare time only: one bounded page of the newest unresolved gap, after the fresh feed.
+  let gapNote = "";
+  if (r.ran && left(c) > 12_000 && state.gaps?.length) {
+    try {
+      const g = await recoverGap({ now: c.now, timeLeft: () => left(c), state,
+        fetchRange: async (from, to) => { const res = await broker.news(from, undefined, to); return { items: res.news, next: res.next_page_token }; }, handle });
+      state = g.state;
+      await q(`update job_state set cursor=$3 where env=$1 and name=$2`, [c.env, "news", JSON.stringify(state)]);
+      gapNote = `; gap ${g.status} (${g.inserted} new), ${state.gaps?.length ?? 0} open`;
+    } catch (e) { gapNote = `; gap recovery deferred (${(e as Error).message.slice(0, 60)})`; }
+  }
   if (!r.ran) return { note: r.reason, ran: false };
-  return { note: `${r.reason}; stories ${r.inserted} new, ${r.duplicates} duplicate, ${r.filtered} filtered; new events ${ev}`, ran: true };
+  return { note: `${r.reason}; stories ${r.inserted} new, ${r.duplicates} duplicate, ${r.filtered} filtered; new events ${ev}${gapNote}`, ran: true };
 }
 
 // ---------------------------------------------------------------------------
 // Research: bounded model calls per tick, capped per day.
-async function researchStep(c: Ctx): Promise<string> {
+async function researchStep(c: Ctx): Promise<{ note: string; ran: boolean }> {
   if (!has("GEMINI_API_KEY")) throw new Error("research unavailable: GEMINI_API_KEY missing; entries paused, exits unaffected");
-  const used = await row(`select count(*)::int n from usage where env=$1 and provider='gemini' and at > now() - interval '24 hours'`, [c.env]);
-  if (used.n >= settings.geminiDailyCallCap()) {
-    await incident(c.env, "high", "MODEL_QUOTA", "daily model call cap reached; research deferred", `quota-${etDate(c.now)}`);
-    return "cap reached";
-  }
   const remaining = sessionsRemaining(c.pilot, c.now);
-  if (remaining === 0) return "pilot over";
+  if (remaining === 0) return { note: "pilot over", ran: false };
   const finalDay = currentSession(c.sessions, c.now)?.date === c.pilot[c.pilot.length - 1].date;
-  const evs = await q(`select e.id, e.ticker, st.id sid, st.publisher, st.published_at, st.excerpt, st.source_id from events e join stories st on st.id=e.primary_story_id
-    where e.env=$1 and e.status='new' order by st.published_at desc limit 4`, [c.env]);
+  const prior = [...c.sessions].reverse().find((s) => times(s).closeAt < c.now);
   const policy = await currentPolicy(c.env);
-  let done = 0;
-  for (const e of evs) {
-    if (left(c) < 9000) break;
-    const sv = await row(`select id, weight from source_versions where source_id=$1 order by id desc limit 1`, [e.source_id]);
-    const others = await q(`select st.id, st.publisher, st.published_at, st.excerpt from event_stories es join stories st on st.id=es.story_id where es.event_id=$1 and st.id<>$2 limit 2`, [e.id, e.sid]);
-    const input: ResearchInput = {
-      eventId: String(e.id), asOfUTC: c.now.toISOString(), tickerCandidates: [e.ticker], priorFacts: [],
-      sources: [e, ...others].map((s) => ({ id: String(s.sid ?? s.id), publisher: s.publisher, publishedAt: new Date(s.published_at).toISOString(), excerpt: s.excerpt })),
-      remainingSessions: remaining,
-    };
-    let call = await research(input);
-    let retries = 0;
-    let verdict = call.ok ? validateMemo(call.output, input, Number(sv.weight), finalDay) : null;
-    if (!call.ok && call.status !== 429 && call.status !== 403 && call.status !== 401) { retries = 1; call = await research(input); verdict = call.ok ? validateMemo(call.output, input, Number(sv.weight), finalDay) : null; }
-    await q(`insert into usage(env,session_date,run_id,item,provider,model,tokens_in,tokens_out,retries,latency_ms,price_version,free_tier,est_cost_usd,ok) values($1,$2,$3,$4,'gemini',$5,$6,$7,$8,$9,$10,true,$11,$12)`,
-      [c.env, etDate(c.now), c.runId, `event:${e.id}`, settings.geminiModel(), call.tokensIn, call.tokensOut, retries, call.latencyMs, process.env.GEMINI_PRICE_VERSION ?? null, estCost(call.tokensIn, call.tokensOut), call.ok]);
-    if (!call.ok) console.error(`research ${e.id}: ${call.error}`);
-    if (!call.ok && (call.status === 400 || call.status === 401 || call.status === 403 || call.status === 404)) {
-      // Configuration fault, not a judgement: pause research, consume no events.
-      await incident(c.env, "critical", "MODEL_AUTH", `model configuration error (http ${call.status}); research paused, exits unaffected`, `model-auth-${etDate(c.now)}`);
-      throw new Error(`model configuration error: http ${call.status}`);
-    }
-    if (!call.ok) {
-      if (call.status === 429) { await incident(c.env, "high", "MODEL_RATE_LIMIT", "model 429; research deferred", `429-${etDate(c.now)}-${c.now.getUTCHours()}`); break; }
-      await q(`insert into decisions(env,event_id,run_id,policy_id,model,prompt_version,source_weight,source_version_id,action,skip_code,reason) values($1,$2,$3,$4,$5,$6,$7,$8,'skip','MODEL_FAILURE',$9) on conflict do nothing`,
-        [c.env, e.id, c.runId, policy.id, settings.geminiModel(), settings.promptVersion, sv.weight, sv.id, `model call failed: ${call.error}`]);
-      await q(`update events set status='failed' where id=$1`, [e.id]);
-      continue;
-    }
-    const memo = call.output as Record<string, unknown>;
-    await q(`insert into decisions(env,event_id,run_id,policy_id,model,prompt_version,source_weight,source_version_id,memo,score,action,skip_code,reason) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) on conflict do nothing`,
-      [c.env, e.id, c.runId, policy.id, settings.geminiModel(), settings.promptVersion, sv.weight, sv.id, memo, verdict!.score, verdict!.action, verdict!.action === "skip" ? verdict!.code : null, verdict!.reason]);
-    await q(`update events set status='evaluated' where id=$1`, [e.id]);
-    done++;
+  await markStaleUnknown(c.env);
+  // A worker that died mid-analysis leaves its event claimed; requeue after 10 minutes (its slot stays counted).
+  await q(`update events set status='new', status_reason='requeued after an interrupted run', status_at=now() where env=$1 and status='analysing' and status_at < now() - interval '10 minutes'`, [c.env]);
+
+  type Row = { id: number; ticker: string; sid: number; publisher: string; published_at: Date; excerpt: string; title: string; source_id: string };
+  const rows = new Map<number, Row>();
+  const inputs = new Map<number, ResearchInput>();
+  const weights = new Map<number, { id: number; weight: number }>();
+  const meta = (id: number) => ({ runId: c.runId, eventId: id, sessionDate: etDate(c.now) });
+  const lastCall = new Map<number, ModelCall>();
+
+  const r = await runResearch({
+    timeLeft: () => left(c),
+    claim: async (exclude) => {
+      const e = await one(`update events set status='analysing', status_at=now() where id = (
+          select e.id from events e join stories st on st.id=e.primary_story_id
+          where e.env=$1 and e.status='new' and not (e.id = any($2::bigint[]))
+          order by st.published_at desc, e.id desc limit 1 for update of e skip locked)
+        returning id`, [c.env, exclude]);
+      if (!e) return null;
+      const full = await one(`select e.id, e.ticker, st.id sid, st.publisher, st.published_at, st.excerpt, st.title, st.source_id from events e join stories st on st.id=e.primary_story_id where e.id=$1`, [e.id]);
+      rows.set(Number(e.id), full as Row);
+      const sv = await row(`select id, weight from source_versions where source_id=$1 order by id desc limit 1`, [full!.source_id]);
+      weights.set(Number(e.id), { id: Number(sv.id), weight: Number(sv.weight) });
+      return { id: Number(e.id) };
+    },
+    release: async (e, reason) => { await q(`update events set status='new', status_reason=$2, status_at=now() where id=$1`, [e.id, reason]); },
+    screen: async (e) => {
+      const ev = rows.get(e.id)!;
+      if (await one(`select 1 from decisions where event_id=$1`, [e.id])) return { ok: false, status: "duplicate", reason: "already decided" };
+      if (!freshness(new Date(ev.published_at), c.now, prior ? times(prior).closeAt : null).ok) return { ok: false, status: "expired", reason: "story no longer fresh under the 24 h / prior-close rule" };
+      if (!/^[A-Z]{1,5}$/.test(ev.ticker)) return { ok: false, status: "ineligible", reason: "not a US common-stock symbol" };
+      let asset;
+      try { asset = await broker.asset(ev.ticker); } catch (err) {
+        if (err instanceof BrokerError && err.status === 404) return { ok: false, status: "ineligible", reason: "symbol not listed at the broker" };
+        return { ok: false, status: "deferred", reason: "broker asset lookup unavailable" };
+      }
+      if (!asset.tradable || asset.status !== "active" || asset.class !== "us_equity" || /[.\-/]/.test(asset.symbol)) return { ok: false, status: "ineligible", reason: "not a tradable US common stock" };
+      const im = issuerMatches(asset.name, `${ev.title}\n${ev.excerpt}`);
+      if (!im.ok) return { ok: false, status: "ineligible", reason: im.why };
+      return { ok: true };
+    },
+    markScreened: async (e, p) => { await q(`update events set status=$2, status_reason=$3, status_at=now() where id=$1`, [e.id, p.status, p.reason]); },
+    reserve: async (e, seq, purpose) => reserve(c.env, { runId: c.runId, eventId: e.id, seq, purpose }),
+    dispatch: async (e, correction) => {
+      let input = inputs.get(e.id);
+      if (!input) {
+        const ev = rows.get(e.id)!;
+        const others = await q(`select st.id, st.publisher, st.published_at, st.excerpt from event_stories es join stories st on st.id=es.story_id where es.event_id=$1 and st.id<>$2 limit 2`, [e.id, ev.sid]);
+        input = {
+          eventId: String(e.id), asOfUTC: c.now.toISOString(), tickerCandidates: [ev.ticker], priorFacts: [],
+          sources: [{ id: String(ev.sid), publisher: ev.publisher, publishedAt: new Date(ev.published_at).toISOString(), excerpt: ev.excerpt }, ...others.map((s) => ({ id: String(s.id), publisher: s.publisher, publishedAt: new Date(s.published_at).toISOString(), excerpt: s.excerpt }))],
+          remainingSessions: remaining,
+        };
+        inputs.set(e.id, input);
+      }
+      const call = await dispatch(input, correction);
+      lastCall.set(e.id, call);
+      return { category: call.category, output: call.output };
+    },
+    finalize: async (e, attemptId, call, validation) => {
+      await finalize(c.env, attemptId, lastCall.get(e.id)!, call.category, validation, meta(e.id));
+    },
+    check: (e, output) => {
+      const parsed = Memo.safeParse(output);
+      if (!parsed.success) { const i = parsed.error.issues[0]; return { kind: "schema_invalid", error: `${i?.path.join(".") || "root"}: ${i?.message ?? "invalid"}` }; }
+      return { kind: "valid", verdict: { output, v: validateMemo(output, inputs.get(e.id)!, weights.get(e.id)!.weight, finalDay) } };
+    },
+    decide: async (e, verdict) => {
+      const { output, v } = verdict as { output: Record<string, unknown>; v: ReturnType<typeof validateMemo> };
+      const sv = weights.get(e.id)!;
+      await q(`insert into decisions(env,event_id,run_id,policy_id,model,prompt_version,source_weight,source_version_id,memo,score,action,skip_code,reason) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) on conflict do nothing`,
+        [c.env, e.id, c.runId, policy.id, settings.geminiModel(), settings.promptVersion, sv.weight, sv.id, output, v.score, v.action, v.action === "skip" ? v.code : null, v.reason]);
+      await q(`update events set status='evaluated', status_reason=null, status_at=now() where id=$1`, [e.id]);
+    },
+    unscored: async (e, code, detail) => {
+      const sv = weights.get(e.id) ?? { id: null, weight: null };
+      await q(`insert into decisions(env,event_id,run_id,policy_id,model,prompt_version,source_weight,source_version_id,action,skip_code,reason) values($1,$2,$3,$4,$5,$6,$7,$8,'skip',$9,$10) on conflict do nothing`,
+        [c.env, e.id, c.runId, policy.id, settings.geminiModel(), settings.promptVersion, sv.weight, sv.id, code, `unscored technical outcome: ${detail}`.slice(0, 500)]);
+      await q(`update events set status=$2, status_reason=$3, status_at=now() where id=$1`, [e.id, code === "MODEL_FAILURE" ? "failed" : "evaluated", detail.slice(0, 200)]);
+    },
+    techFailure: async (e, detail) => (await one(`update events set tech_failures=tech_failures+1, status_reason=$2 where id=$1 returning tech_failures`, [e.id, detail]))!.tech_failures,
+  });
+
+  await q(`insert into job_state(env,name) values($1,'research_state') on conflict do nothing`, [c.env]);
+  const prev = await one(`select cursor from job_state where env=$1 and name='research_state'`, [c.env]);
+  const state = { ...(prev?.cursor ? JSON.parse(prev.cursor) : {}), lastOutcome: r.outcome, lastOutcomeAt: new Date().toISOString(), nextAt: r.nextAt, note: r.note, ...(r.scored ? { lastValidAt: new Date().toISOString() } : {}) };
+  await q(`update job_state set cursor=$2 where env=$1 and name='research_state'`, [c.env, JSON.stringify(state)]);
+  if (r.outcome === "deferred_budget") await incident(c.env, "high", "MODEL_QUOTA", `rolling model limit reached; research deferred until ${r.nextAt ?? "capacity returns"}; exits and reports unaffected`, `quota-${etDate(c.now)}`);
+  if (r.outcome === "rate_limited") await incident(c.env, "high", "MODEL_RATE_LIMIT", "provider returned 429; research cooling down", `429-${etDate(c.now)}-${c.now.getUTCHours()}`);
+  if (r.outcome === "failed") {
+    await incident(c.env, "critical", "MODEL_AUTH", "model configuration error; research paused, exits unaffected", `model-auth-${etDate(c.now)}`);
+    throw new Error(`research failed: ${r.note}`);
   }
-  // Mark duplicate-only events: stories attached to an existing event never create a decision.
-  return `evaluated ${done}`;
+  return { note: `${r.outcome}: ${r.note}${Object.keys(r.screened).length ? `; screened ${JSON.stringify(r.screened)}` : ""}`, ran: r.outcome === "completed" };
 }
 
-function estCost(tin: number | null, tout: number | null): string | null {
-  const pi = process.env.GEMINI_EST_PRICE_IN_PER_M, po = process.env.GEMINI_EST_PRICE_OUT_PER_M;
-  if (!pi || !po || tin === null || tout === null) return null;
-  return ((tin * Number(pi) + tout * Number(po)) / 1e6).toFixed(6);
-}
 
 // ---------------------------------------------------------------------------
 // Entries: deterministic gates, then risk reservation, then dispatch.
