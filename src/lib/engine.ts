@@ -16,7 +16,7 @@ import { verifySender } from "./mailauth";
 import { canonicalUrl, sha, sameEvent, freshness, issuerMatches } from "./research/dedupe";
 import { validateMemo, Memo, type ResearchInput } from "./research/validate";
 import { SYSTEM_PROMPT, type ModelCall } from "./research/gemini";
-import { reserve, finalize, dispatch, markStaleUnknown } from "./research/gateway";
+import { reserve, finalize, dispatch, markStaleUnknown, budgetStatus } from "./research/gateway";
 import { runResearch } from "./research/runner";
 import { updatedWeight, reward } from "./learning";
 import { fetchInbox, send, inSent } from "./mail/gmail";
@@ -374,6 +374,16 @@ async function researchStep(c: Ctx): Promise<{ note: string; ran: boolean }> {
   const prior = [...c.sessions].reverse().find((s) => times(s).closeAt < c.now);
   const policy = await currentPolicy(c.env);
   await markStaleUnknown(c.env);
+  // Cheap pre-check: when capped or cooling down, touch no event and call nothing.
+  const pre = await budgetStatus(c.env);
+  if (!pre.admission.ok) {
+    const nextAt = pre.admission.nextAt;
+    await q(`insert into job_state(env,name) values($1,'research_state') on conflict do nothing`, [c.env]);
+    const prev0 = await one(`select cursor from job_state where env=$1 and name='research_state'`, [c.env]);
+    await q(`update job_state set cursor=$2 where env=$1 and name='research_state'`, [c.env, JSON.stringify({ ...(prev0?.cursor ? JSON.parse(prev0.cursor) : {}), lastOutcome: pre.admission.reason, lastOutcomeAt: new Date().toISOString(), nextAt, note: `${pre.used}/${pre.cap} counted` })]);
+    if (pre.admission.reason === "deferred_budget") await incident(c.env, "high", "MODEL_QUOTA", `rolling model limit reached (${pre.used}/${pre.cap}); research deferred until ${nextAt ?? "capacity returns"}; exits and reports unaffected`, `quota-${etDate(c.now)}`);
+    return { note: `${pre.admission.reason}: ${pre.used}/${pre.cap} counted; next ${nextAt}`, ran: false };
+  }
   // A worker that died mid-analysis leaves its event claimed; requeue after 10 minutes (its slot stays counted).
   await q(`update events set status='new', status_reason='requeued after an interrupted run', status_at=now() where env=$1 and status='analysing' and status_at < now() - interval '10 minutes'`, [c.env]);
 

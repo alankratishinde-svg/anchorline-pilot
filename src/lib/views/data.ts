@@ -27,6 +27,8 @@ export async function systemSnapshot(env: string, now = new Date()) {
       return { ...x, health: "degraded" as const, text: budget.admission.reason === "rate_limited" ? `Research deferred · provider cooling down until ${next}` : `Research deferred · Rolling limit reached (${budget.used}/${budget.cap}); next request possible from ${next}`, impact: "New stories wait in the queue; exits, reconciliation and reports continue." };
     }
     if (rstate?.lastOutcome === "deferred_time") return { ...x, text: `${x.text} · last pass deferred for time` };
+    const recent = rstate?.lastOutcomeAt && now.getTime() - new Date(rstate.lastOutcomeAt).getTime() < 15 * 60_000;
+    if (recent && rstate?.lastOutcome === "no_eligible_work") return { ...x, health: "operational" as const, text: "No events waiting for analysis", impact: null };
     return x;
   });
   const hb = heartbeat(last?.started_at ? new Date(last.started_at).toISOString() : null, now);
