@@ -1,6 +1,7 @@
 import { requireRole } from "@/lib/auth";
 import { q, one } from "@/lib/db";
-import { appEnv, settings } from "@/lib/config";
+import { appEnv } from "@/lib/config";
+import { budgetStatus } from "@/lib/research/gateway";
 import { Shell } from "@/components/Shell";
 import { usd, both } from "@/lib/format";
 
@@ -20,9 +21,11 @@ export default async function Cost() {
     from u full join r on r.d=u.d left join c on c.d=coalesce(u.d, r.d) where coalesce(u.d, r.d) is not null order by 1 desc`, [env]);
   const models = await q(`select session_date::text d, model, count(*)::int calls, count(*) filter (where ok)::int ok, count(*) filter (where not ok)::int failed, round(avg(latency_ms))::int lat
     from usage where env=$1 group by 1,2 order by 1 desc, 2`, [env]);
-  const cap = await one(`select count(*)::int used, min(at) oldest from usage where env=$1 and provider='gemini' and at > now() - interval '24 hours'`, [env]);
+  const budget = await budgetStatus(env).catch(() => null);
+  const attempts = await q<{ category: string; purpose: string; validation: string | null; n: number }>(`select category, purpose, validation, count(*)::int n from model_attempts where env=$1 and reserved_at > now() - interval '24 hours' group by 1,2,3`, [env]).catch(() => null);
+  const legacy = await one(`select count(*)::int rows, coalesce(sum(retries),0)::int retries, count(*) filter (where ok)::int ok from usage where env=$1 and provider='gemini' and attempt_id is null and at > now() - interval '24 hours'`, [env]).catch(() => null);
+  const sumA = (f: (a: { category: string; purpose: string; validation: string | null }) => boolean) => (attempts ?? []).filter(f).reduce((t, a) => t + a.n, 0);
   const queued = await one(`select count(*)::int n from events where env=$1 and status='new'`, [env]);
-  const limit = settings.geminiDailyCallCap();
 
   return (
     <Shell user={user} path="/review/cost">
@@ -53,13 +56,22 @@ export default async function Cost() {
       </section>
 
       <section className="block">
-        <h2>Model allowance</h2>
-        <div className="kv-row"><span>Application cap (rolling 24 hours)</span><span>{limit} calls</span></div>
-        <div className="kv-row"><span>Used in the last 24 hours</span><span>{cap!.used}</span></div>
-        <div className="kv-row"><span>Remaining</span><span>{Math.max(0, limit - cap!.used)}</span></div>
-        <div className="kv-row"><span>Next call frees up</span><span>{cap!.oldest && cap!.used >= limit ? both(new Date(new Date(cap!.oldest).getTime() + 24 * 3600_000)) : "Not capped now"}</span></div>
+        <h2>Model allowance (rolling 24 hours)</h2>
+        <div className="kv-row"><span>Application cap</span><span>{budget ? budget.cap : "—"} requests</span></div>
+        <div className="kv-row"><span>Counted requests</span><span>{budget ? <>{budget.used}{budget.used > budget.cap ? <strong> · {budget.used - budget.cap} over the cap</strong> : null}</> : "Not available (attempt ledger not migrated)"}</span></div>
+        <div className="kv-row"><span>Remaining</span><span>{budget ? Math.max(0, budget.cap - budget.used) : "—"}</span></div>
+        <div className="kv-row"><span>Next request possible</span><span>{budget ? (budget.admission.ok ? "Now" : budget.admission.nextAt ? both(budget.admission.nextAt) : "Unknown") : "Unknown"}</span></div>
         <div className="kv-row"><span>Events waiting for analysis</span><span>{queued!.n}</span></div>
-        <div className="kv-row"><span>Provider (Google) free-tier quota</span><span>Not recorded by this system</span></div>
+        <div className="kv-row"><span>Provider (Google) allowance</span><span>Not known to this system; separate from the application cap</span></div>
+        <h3 style={{ marginTop: 16 }}>What the counted requests were</h3>
+        <div className="kv-row"><span>Legacy rows (before the attempt ledger), physical calls estimated as rows + recorded retries</span><span>{legacy ? `${legacy.rows} + ${legacy.retries} = ${legacy.rows + legacy.retries} (estimated)` : "—"}</span></div>
+        <div className="kv-row"><span>Ledger requests: first analysis</span><span>{sumA((a) => a.purpose === "analysis")}</span></div>
+        <div className="kv-row"><span>Ledger requests: corrections and retries</span><span>{sumA((a) => a.purpose !== "analysis")}</span></div>
+        <div className="kv-row"><span>Request succeeded (HTTP response)</span><span>{sumA((a) => a.category === "ok" || a.category === "invalid_output")}</span></div>
+        <div className="kv-row"><span>Valid memo (passed schema)</span><span>{sumA((a) => a.validation === "valid")}</span></div>
+        <div className="kv-row"><span>Invalid format</span><span>{sumA((a) => (a.validation ?? "").startsWith("schema_invalid"))}</span></div>
+        <div className="kv-row"><span>Timeouts, network, unknown outcome</span><span>{sumA((a) => ["timeout", "network", "unknown", "reserved"].includes(a.category))}</span></div>
+        <div className="kv-row"><span>Provider 429 / configuration errors</span><span>{sumA((a) => a.category === "rate_limited")} / {sumA((a) => a.category === "config_error")}</span></div>
       </section>
 
       <section className="block">

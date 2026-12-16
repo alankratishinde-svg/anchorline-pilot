@@ -68,6 +68,7 @@ export function entryState(control: { entries_enabled: boolean; stop_reason: str
   if (control.stop_reason) return `Entries stopped · ${control.stop_reason}`;
   if (!control.entries_enabled) return "Entries disabled by control";
   const research = services.find((s) => s.key === "research");
+  if (research?.health === "degraded" && research.text.startsWith("Research deferred")) return "Entries enabled · Research deferred (rolling limit)";
   if (research?.health === "degraded") return "Entries enabled · Research unavailable";
   return "Entries enabled";
 }

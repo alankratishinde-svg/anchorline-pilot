@@ -44,6 +44,9 @@ export default async function Intelligence({ searchParams }: PageProps<"/review/
     one(`select count(*)::int events, count(d.id)::int calls from events e left join decisions d on d.event_id=e.id where e.env=$1 and e.ticker !~ '^[A-Z]{1,5}$'`, [env]),
     q(`select distinct (published_at at time zone 'America/New_York')::date::text d from stories where env=$1 order by 1`, [env]),
   ]);
+  // Current queue, all story dates (a state snapshot, not a date cohort).
+  const queue = await q(`select e.status, count(*)::int n, min(st.published_at) oldest from events e join stories st on st.id=e.primary_story_id where e.env=$1 group by 1 order by 2 desc`, [env]);
+  const formats = await q(`select coalesce((regexp_match(reason, '(priorValue|newValue|evidence[.0-9a-zA-Z]*|eventType|change|companyImpact|counterRisk|horizonSessions|materiality|directness|timing|direction|action|ticker|eventId|root)'))[1], 'field not recorded (before prompt v2)') field, count(*)::int n from decisions where env=$1 and skip_code='INVALID_OUTPUT' group by 1 order by 2 desc`, [env]);
   const code = new Map(skips.map((s) => [s.k, s.n]));
   const max = Math.max(1, f!.stories);
   const stages: [string, number | null, string, string | null][] = [
@@ -78,6 +81,16 @@ export default async function Intelligence({ searchParams }: PageProps<"/review/
             <span className="num">{n === null ? "Not recorded" : n} <span className="unit">{unit}</span></span>
             <span className="bar-wrap"><span className="bar" style={{ display: "block", width: `${((n ?? 0) / max) * 100}%` }} /></span>
           </li>))}</ol>
+      </section>
+
+      <section className="block">
+        <h2>Queue now</h2>
+        <p className="small muted">Current state of every event, all story dates. Waiting events are analysed newest first; screened events never cost a model request.</p>
+        <table className="records">
+          <thead><tr><th>State</th><th className="n">Events</th><th>Oldest story</th></tr></thead>
+          <tbody>{queue.map((x) => <tr key={x.status}><td data-label="State">{({ new: "Waiting for analysis", analysing: "Being analysed", evaluated: "Analysed", expired: "Expired before analysis (stale)", ineligible: "Ineligible (not a matching US common stock)", duplicate: "Duplicate", failed: "Technical failure (unscored)" } as Record<string, string>)[x.status] ?? x.status}</td><td data-label="Events" className="n">{x.n}</td><td data-label="Oldest">{both(x.oldest)}</td></tr>)}</tbody>
+        </table>
+        {formats.length > 0 && <p className="small" style={{ marginTop: 8 }}>Format failures by field: {formats.map((f) => `${f.field} ${f.n}`).join(" · ")}. Each is an unscored technical outcome, not a weak signal.</p>}
       </section>
 
       <div className="col-main" style={{ marginTop: 10 }}>

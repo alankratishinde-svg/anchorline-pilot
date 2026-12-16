@@ -35,6 +35,17 @@ export default async function System() {
       </section>
 
       <section className="block">
+        <h2>Research and news coverage</h2>
+        <div className="kv-row"><span>Last valid analysis</span><span>{s.research?.lastValidAt ? both(s.research.lastValidAt) : "Not recorded since the attempt ledger began"}</span></div>
+        <div className="kv-row"><span>Last research pass</span><span>{s.research?.lastOutcome ? `${s.research.lastOutcome.replace(/_/g, " ")} · ${both(s.research.lastOutcomeAt)}` : "Not recorded"}</span></div>
+        <div className="kv-row"><span>Model requests, rolling 24 hours</span><span>{s.budget ? `${s.budget.used} of ${s.budget.cap}${s.budget.used > s.budget.cap ? ` (over by ${s.budget.used - s.budget.cap})` : ""}${s.budget.legacyEstimated ? " · includes estimated legacy rows" : ""}` : "Not available (attempt ledger not migrated)"}</span></div>
+        <div className="kv-row"><span>Next request possible</span><span>{s.budget ? (s.budget.admission.ok ? "Now" : s.budget.admission.nextAt ? both(s.budget.admission.nextAt) : "Unknown") : "Unknown"}</span></div>
+        <div className="kv-row"><span>Provider (Google) allowance</span><span>Not known to this system</span></div>
+        <div className="kv-row"><span>News ranges awaiting recovery</span><span>{s.news?.gaps?.length ?? 0} open · {s.news?.recoveredGaps ?? 0} recovered · {s.news?.expiredGaps ?? 0} expired</span></div>
+        {s.news?.gaps?.length ? <ul className="small">{s.news.gaps.map((g, i) => <li key={i}>{both(g.from)} → {both(g.to)}</li>)}</ul> : null}
+      </section>
+
+      <section className="block">
         <h2>Pilot sessions</h2>
         <table className="records"><thead><tr><th>Session (ET)</th><th>State</th><th className="n">Runs</th><th>Pre-open report</th></tr></thead>
           <tbody>{sessions.map((x) => (
