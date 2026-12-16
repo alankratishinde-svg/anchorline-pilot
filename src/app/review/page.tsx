@@ -28,6 +28,7 @@ export default async function Overview() {
     one(`select count(*)::int calls, count(*) filter (where not ok)::int failed from usage where env=$1 and session_date=$2`, [env, etDate(new Date())]),
     one(`select count(*)::int n, coalesce(sum(realized_pnl),0)::text pnl from cycles where env=$1 and state='closed'`, [env]),
   ]);
+  const learnRow = await one(`select count(*)::int reviews, max(r.created_at) last from source_reviews r join cycles c on c.id=r.cycle_id where c.env=$1`, [env]).catch(() => null);
   // Entry/exit markers from confirmed fills only (first fill per order).
   const marks2 = await q(`select distinct on (order_id) order_id, symbol, side, transacted_at from fills where env=$1 order by order_id, transacted_at`, [env]);
   const p = snap ? position(snap, ASSIGNMENT.startingEquity, commit!.t) : null;
@@ -94,6 +95,7 @@ export default async function Overview() {
           <div className="kv-row"><span>Active policy</span><span><Link href="/review/policy">v{policy?.version ?? 1}</Link> · {(rules.cap * 100).toFixed(0)}% cap · {rules.maxHoldSessions} sessions</span></div>
           <div className="kv-row"><span>Next report</span><span>{nextReport ? (nextReport.report ? `${nextReport.date}: ${nextReport.report.status}` : `${nextReport.date}: due 30 min before open`) : "Pilot ended"}</span></div>
           <div className="kv-row"><span>Entries</span><span>{sys.entry}</span></div>
+          <div className="kv-row"><span>Learning</span><span><Link href="/review/learning">{learnRow ? `${learnRow.reviews} review(s) · latest ${learnRow.last ? et(learnRow.last) : "none yet"}` : "Not recorded"}</Link></span></div>
         </aside>
       </div>
 

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { requireRole } from "@/lib/auth";
 import { appEnv } from "@/lib/config";
 import { Shell } from "@/components/Shell";
+import { loadLearning } from "@/lib/views/learning";
 import { systemSnapshot, sessionsReport } from "@/lib/views/data";
 import { both, ago, et } from "@/lib/format";
 
@@ -10,7 +11,8 @@ const WORD = { operational: "Operational", standby: "Scheduled standby", degrade
 export default async function System() {
   const user = await requireRole(["reviewer"], "/review/system");
   const env = appEnv();
-  const [s, sessions] = await Promise.all([systemSnapshot(env), sessionsReport(env)]);
+  const [s, sessions, learn] = await Promise.all([systemSnapshot(env), sessionsReport(env), loadLearning(env, "all").catch(() => null)]);
+  const learnChecks = learn?.checks ?? null;
   const active = s.incidents.filter((i) => !i.closed_at);
   const closed = s.incidents.filter((i) => i.closed_at);
   return (
@@ -44,6 +46,8 @@ export default async function System() {
         <div className="kv-row"><span>News ranges awaiting recovery</span><span>{s.news?.gaps?.length ?? 0} open · {s.news?.recoveredGaps ?? 0} recovered · {s.news?.expiredGaps ?? 0} expired</span></div>
         {s.news?.gaps?.length ? <ul className="small">{s.news.gaps.map((g, i) => <li key={i}>{both(g.from)} → {both(g.to)}</li>)}</ul> : null}
       </section>
+
+      <p className="small">Learning consistency: <strong>{learnChecks === null ? "Unavailable" : learnChecks.every((c) => c.ok !== false) ? "Consistent" : "Inconsistent"}</strong>{learnChecks?.filter((c) => c.ok === false).map((c) => ` · ${c.detail}`)} · <Link href="/review/learning#health">details</Link></p>
 
       <section className="block">
         <h2>Pilot sessions</h2>

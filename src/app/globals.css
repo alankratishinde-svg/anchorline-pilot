@@ -215,3 +215,10 @@ body { background: #c9ccd0; } /* solid fallback behind the photo */
 
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .h3 { font: 600 16px/1.4 var(--font-body); letter-spacing: 0; }
+
+/* Learning simulator: hypothetical, visibly distinct (hatched border, never mixed with records) */
+.sim { border: 2px dashed var(--ink); padding: 16px 18px; }
+.sim-flag { display: inline-block; border: 1px solid var(--ink); padding: 4px 10px; margin-bottom: 10px; font-size: 13px; }
+.trail.loop details > summary span:first-child { font-weight: 600; }
+@media (prefers-reduced-motion: no-preference) { .trail.loop details[open] .step-body { animation: fadein 160ms ease-out; } }
+@keyframes fadein { from { opacity: 0; } to { opacity: 1; } }

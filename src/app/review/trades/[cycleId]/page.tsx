@@ -4,6 +4,7 @@ import { requireRole } from "@/lib/auth";
 import { q, one } from "@/lib/db";
 import { appEnv } from "@/lib/config";
 import { Shell } from "@/components/Shell";
+import { DecisionLearning } from "@/components/DecisionLearning";
 import { PrintButton } from "@/components/PrintButton";
 import { buildTradeView } from "@/lib/views/trade";
 import { usd, signedUsd, shares, both } from "@/lib/format";
@@ -147,6 +148,14 @@ export default async function TradeReview({ params, searchParams }: PageProps<"/
           <p className="small">Reported to Karthik: {v.execution.reports.length ? v.execution.reports.map((r) => <Link key={r.id} href={`/review/reports/${r.id}`} style={{ marginRight: 12 }}>{r.label} ({r.status})</Link>) : "Awaiting the next report cutoff."}</p>
         </section>
       )}
+      {v.execution && (
+        <section className="block">
+          <h2>Learning outcome</h2>
+          {v.execution.review ? <p>{v.source.publisher}: weight {(v.execution.review.prior * 100).toFixed(2)}% → {(v.execution.review.next * 100).toFixed(2)}% after this close (n = {v.execution.review.n}){v.execution.review.confounders ? `; ${v.execution.review.confounders}` : ""}. <Link href="/review/learning">See its effect on later decisions</Link>.</p>
+            : <p className="muted">Learning pending until this position closes.</p>}
+        </section>
+      )}
+      <DecisionLearning env={env} decisionId={Number(decision.id)} />
       <p className="no-print small" style={{ marginTop: 24 }}><PrintButton /> <span className="muted">Prints this view only; references are shortened.</span></p>
     </Shell>
   );

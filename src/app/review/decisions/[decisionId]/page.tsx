@@ -4,6 +4,7 @@ import { requireRole } from "@/lib/auth";
 import { q, one } from "@/lib/db";
 import { appEnv } from "@/lib/config";
 import { Shell } from "@/components/Shell";
+import { DecisionLearning } from "@/components/DecisionLearning";
 import { usd, both, stopText } from "@/lib/format";
 
 const WHY: Record<string, string> = {
@@ -75,6 +76,7 @@ export default async function DecisionReview({ params }: PageProps<"/review/deci
           </ol>
         </section>
       </div>
+      <DecisionLearning env={appEnv()} decisionId={Number(d.id)} />
     </Shell>
   );
 }

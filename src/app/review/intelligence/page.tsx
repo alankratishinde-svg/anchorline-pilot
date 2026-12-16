@@ -114,6 +114,7 @@ export default async function Intelligence({ searchParams }: PageProps<"/review/
 
       <section className="block">
         <h2>Source learning</h2>
+        <p className="small"><Link href="/review/learning">Explore learning history</Link></p>
         <p className="small muted">Weights track how useful a source has been for 1–3 session trades. That is different from whether its facts are accurate. Each completed trade updates its primary source once.</p>
         <table className="records">
           <thead><tr><th>Source</th><th>Kind</th><th className="n">Initial</th><th className="n">Latest</th><th className="n">Change</th><th className="n">Closed outcomes</th><th className="n">Decisions using it</th></tr></thead>

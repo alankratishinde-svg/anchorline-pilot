@@ -6,7 +6,7 @@ import { et, ist } from "@/lib/format";
 import { Backdrop, Monogram } from "./Backdrop";
 
 const NAV: Record<User["role"], [string, string][]> = {
-  reviewer: [["/review", "Overview"], ["/review/intelligence", "Intelligence"], ["/review/ledger", "Decisions"], ["/review/policy", "Policy"], ["/review/reports", "Reports"], ["/review/cost", "Cost"], ["/review/system", "System"]],
+  reviewer: [["/review", "Overview"], ["/review/intelligence", "Intelligence"], ["/review/ledger", "Decisions"], ["/review/learning", "Learning"], ["/review/policy", "Policy"], ["/review/reports", "Reports"], ["/review/cost", "Cost"], ["/review/system", "System"]],
   owner: [["/owner", "Portfolio"]],
   family: [["/family", "Your family's share"]],
 };
